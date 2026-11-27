@@ -282,10 +282,11 @@ export async function processUserChat(
                   plan_id: p.plan_id,
                   label: p.label,
                   mode: p.mode,
+                  departure_time: p.departure_time,
+                  arrival_time: p.arrival_time,
                   duration: p.total_duration_text,
-                  fare_inr: p.estimated_fare_inr,
+                  distance_km: p.distance_km,
                   live_status: p.live_status_text,
-                  is_demo: p.is_demo,
                 })),
               };
               toolEvents.push({
@@ -471,9 +472,9 @@ export async function processUserChat(
     const destQ = routeMatch?.[2] || (lower.includes("ajm") ? "Ajmer" : "MMCT");
     const startTime = Date.now();
     const r = await buildMultiModalPlans(originQ, destQ);
-    if (lower.includes("bus")) {
-      const busPlan = r.plans.find((p) => p.mode === "BUS");
-      if (busPlan) r.active_plan_id = busPlan.plan_id;
+    if (lower.includes("bus") || lower.includes("road") || lower.includes("car")) {
+      const roadPlan = r.plans.find((p) => p.mode === "ROAD");
+      if (roadPlan) r.active_plan_id = roadPlan.plan_id;
     } else if (lower.includes("split") || lower.includes("via")) {
       const splitPlan = r.plans.find((p) => p.mode === "SPLIT_RAIL");
       if (splitPlan) r.active_plan_id = splitPlan.plan_id;

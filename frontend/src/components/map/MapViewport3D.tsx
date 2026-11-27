@@ -6,25 +6,25 @@ import {
   NavigationControl,
   Marker,
   LngLatBounds,
+  type StyleSpecification,
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import * as turf from "@turf/turf";
 import {
   Building2,
-  Compass,
   Eye,
   Layers,
   MapPin,
   Pause,
   Play,
   Radio,
-  RefreshCw,
   RotateCcw,
   Train,
   Bus,
   Wind,
   X,
   ExternalLink,
+  Satellite,
 } from "lucide-react";
 import type { JourneyPlan, GeoStayPin } from "@/lib/providers/planner";
 import type { TrainStopTelemetry, TrainLiveTelemetry } from "@/lib/providers/railway";
@@ -34,17 +34,56 @@ interface MapViewport3DProps {
   activePlanId: string;
   onSelectPlan: (planId: string) => void;
   standaloneTelemetry?: TrainLiveTelemetry | null;
+  focusStopCoords?: [number, number] | null;
   onRequestHotelsNear?: (city: string) => void;
 }
 
-const LIGHT_STYLE = "https://tiles.openfreemap.org/styles/liberty";
-const DARK_STYLE = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+const VOYAGER_MAP_STYLE = "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json";
+const DARK_MAP_STYLE = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+
+const SATELLITE_HYBRID_STYLE: StyleSpecification = {
+  version: 8,
+  sources: {
+    "esri-satellite": {
+      type: "raster",
+      tiles: [
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      ],
+      tileSize: 256,
+      attribution: "Esri World Imagery",
+    },
+    "carto-labels": {
+      type: "raster",
+      tiles: [
+        "https://a.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}@2x.png",
+      ],
+      tileSize: 256,
+    },
+  },
+  layers: [
+    {
+      id: "esri-satellite-layer",
+      type: "raster",
+      source: "esri-satellite",
+      minzoom: 0,
+      maxzoom: 19,
+    },
+    {
+      id: "carto-labels-layer",
+      type: "raster",
+      source: "carto-labels",
+      minzoom: 0,
+      maxzoom: 19,
+    },
+  ],
+};
 
 export default function MapViewport3D({
   plans,
   activePlanId,
   onSelectPlan,
   standaloneTelemetry,
+  focusStopCoords,
   onRequestHotelsNear,
 }: MapViewport3DProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -53,16 +92,15 @@ export default function MapViewport3D({
   const vehicleMarkerRef = useRef<Marker | null>(null);
 
   const [mapLoaded, setMapLoaded] = useState(false);
-  const [mapTheme, setMapTheme] = useState<"light" | "dark">("light");
+  const [mapStyleMode, setMapStyleMode] = useState<"map" | "satellite" | "dark">("map");
   const [pitch3D, setPitch3D] = useState(true);
   const [chaseCam, setChaseCam] = useState(false);
   const [showHotels, setShowHotels] = useState(true);
 
-  // Playback vs Live GPS mode
   const [trackingMode, setTrackingMode] = useState<"live" | "playback">("live");
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<1 | 10 | 60>(10);
-  const [progress, setProgress] = useState<number>(0); // 0 to 100
+  const [progress, setProgress] = useState<number>(0);
   const [selectedStop, setSelectedStop] = useState<TrainStopTelemetry | null>(null);
   const [selectedHotel, setSelectedHotel] = useState<GeoStayPin | null>(null);
   const [liveRefreshAt, setLiveRefreshAt] = useState<string>("");
@@ -73,7 +111,6 @@ export default function MapViewport3D({
     [plans, activePlanId]
   );
 
-  // Merge all leg coordinates into a single continuous path for smooth Turf interpolation
   const fullRouteCoords = useMemo<Array<[number, number]>>(() => {
     if (!activePlan) return [];
     const pts: Array<[number, number]> = [];
@@ -88,7 +125,6 @@ export default function MapViewport3D({
     return pts;
   }, [activePlan]);
 
-  // All stops across legs for active plan
   const activeStops = useMemo<TrainStopTelemetry[]>(() => {
     if (!activePlan) return [];
     const all: TrainStopTelemetry[] = [];
@@ -102,14 +138,12 @@ export default function MapViewport3D({
     return all;
   }, [activePlan]);
 
-  // Active live telemetry (polled or plan-embedded or standalone)
   const effectiveTelemetry = useMemo(() => {
     if (polledTelemetry) return polledTelemetry;
     const legTel = activePlan?.legs.find((l) => l.live_telemetry)?.live_telemetry;
     return legTel || standaloneTelemetry || null;
   }, [polledTelemetry, activePlan, standaloneTelemetry]);
 
-  // Reset polled telemetry & progress when switching active plan
   useEffect(() => {
     setPolledTelemetry(null);
     setSelectedStop(null);
@@ -128,10 +162,10 @@ export default function MapViewport3D({
     }
   }, [activePlanId]);
 
-  // Live 30s polling when in Live Mode on a Rail plan
+  // Live 30s polling
   useEffect(() => {
     if (trackingMode !== "live" || !activePlan) return;
-    const railLeg = activePlan.legs.find((l) => l.mode === "RAIL" && !l.is_demo);
+    const railLeg = activePlan.legs.find((l) => l.mode === "RAIL");
     if (!railLeg) return;
 
     const poll = async () => {
@@ -148,7 +182,7 @@ export default function MapViewport3D({
           }
         }
       } catch {
-        // Silent retry next interval
+        // Silent retry
       }
     };
 
@@ -177,7 +211,19 @@ export default function MapViewport3D({
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, trackingMode, playbackSpeed, fullRouteCoords.length]);
 
-  // Compute current vehicle position [lon, lat] & bearing
+  // Fly to clicked stop from timetable
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded || !focusStopCoords) return;
+    setChaseCam(false);
+    map.flyTo({
+      center: focusStopCoords,
+      zoom: 12.5,
+      pitch: pitch3D ? 55 : 0,
+      duration: 900,
+    });
+  }, [focusStopCoords, mapLoaded, pitch3D]);
+
   const vehicleState = useMemo(() => {
     if (
       trackingMode === "live" &&
@@ -203,7 +249,6 @@ export default function MapViewport3D({
         const bearing = turf.bearing(pt, aheadPt);
         const coords = pt.geometry.coordinates as [number, number];
 
-        // Find nearest passed / upcoming stop
         let passedStop = activeStops[0];
         let nextStop = activeStops[activeStops.length - 1];
         if (activeStops.length >= 2) {
@@ -220,7 +265,7 @@ export default function MapViewport3D({
             ? `Arrived at ${activePlan?.destination.station_name || "Destination"}`
             : passedStop && nextStop && passedStop.station_code !== nextStop.station_code
             ? `Departed ${passedStop.station_name} (${passedStop.station_code}) → Next: ${nextStop.station_name}`
-            : `Ready at ${activePlan?.origin.station_name || "Origin"}`;
+            : activePlan?.live_status_text || `Ready at ${activePlan?.origin.station_name || "Origin"}`;
 
         return { coords, bearing, statusLabel: label };
       } catch {
@@ -235,100 +280,98 @@ export default function MapViewport3D({
     return {
       coords: [75.7878, 26.9196] as [number, number],
       bearing: 0,
-      statusLabel: "Select a route to visualize in 3D",
+      statusLabel: "Select a route to visualize",
     };
   }, [trackingMode, effectiveTelemetry, fullRouteCoords, progress, activeStops, activePlan]);
 
   // Initialize MapLibre GL Instance
   useEffect(() => {
     if (!mapContainerRef.current) return;
+    setMapLoaded(false);
+
+    const style =
+      mapStyleMode === "map"
+        ? VOYAGER_MAP_STYLE
+        : mapStyleMode === "satellite"
+        ? SATELLITE_HYBRID_STYLE
+        : DARK_MAP_STYLE;
 
     const map = new MapLibreMap({
       container: mapContainerRef.current,
-      style: mapTheme === "light" ? LIGHT_STYLE : DARK_STYLE,
-      center: [75.7878, 26.9196], // Rajasthan / Central corridor default
-      zoom: 6.2,
-      pitch: 52,
-      bearing: -12,
-      maxPitch: 75,
+      style,
+      center: [75.7878, 26.9196],
+      zoom: 6.5,
+      pitch: pitch3D ? 45 : 0,
+      bearing: 0,
+      maxPitch: 70,
     });
 
     map.addControl(new NavigationControl({ visualizePitch: true }), "top-left");
 
-    map.on("style.load", () => {
+    map.on("load", () => {
+      // Optional 3D building extrusions if Carto vector buildings layer exists
       try {
-        if (!map.getSource("terrain-dem")) {
-          map.addSource("terrain-dem", {
-            type: "raster-dem",
-            url: "https://demotiles.maplibre.org/terrain-tiles/tiles.json",
-            tileSize: 512,
-            maxzoom: 14,
-          });
-          map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 });
-        }
-      } catch {
-        // Ignore if terrain tiles fail to load
-      }
-
-      // Add 3D Building Extrusion if openmaptiles source exists (Liberty style)
-      try {
-        if (map.getSource("openmaptiles") && !map.getLayer("railpilot-3d-buildings")) {
-          const layers = map.getStyle().layers || [];
+        const layers = map.getStyle().layers || [];
+        const hasBuilding = layers.some((l: any) => l.id === "building" || l["source-layer"] === "building");
+        if (hasBuilding && map.getSource("carto") && !map.getLayer("railpilot-3d-buildings")) {
           const labelLayer = layers.find((l: any) => l.type === "symbol" && (l.layout as any)?.["text-field"]);
           map.addLayer(
             {
               id: "railpilot-3d-buildings",
-              source: "openmaptiles",
+              source: "carto",
               "source-layer": "building",
               type: "fill-extrusion",
-              minzoom: 12.5,
+              minzoom: 13,
               paint: {
-                "fill-extrusion-color": mapTheme === "light" ? "#CBD5E1" : "#334155",
-                "fill-extrusion-height": ["coalesce", ["get", "render_height"], ["get", "height"], 15],
-                "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], ["get", "min_height"], 0],
-                "fill-extrusion-opacity": 0.78,
+                "fill-extrusion-color": mapStyleMode === "dark" ? "#334155" : "#CBD5E1",
+                "fill-extrusion-height": ["coalesce", ["get", "render_height"], 14],
+                "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
+                "fill-extrusion-opacity": 0.75,
               },
             },
             labelLayer?.id
           );
         }
       } catch {
-        // Non-fatal if source-layer unavailable
+        // Safe ignore
       }
-
       setMapLoaded(true);
     });
 
     mapRef.current = map;
     return () => {
       setMapLoaded(false);
+      vehicleMarkerRef.current = null;
       map.remove();
       mapRef.current = null;
     };
-  }, [mapTheme]);
+  }, [mapStyleMode]);
 
-  // Toggle 3D Pitch smoothly
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapLoaded) return;
     map.easeTo({
-      pitch: pitch3D ? 55 : 0,
-      bearing: pitch3D ? -12 : 0,
-      duration: 600,
+      pitch: pitch3D ? 48 : 0,
+      bearing: 0,
+      duration: 500,
     });
   }, [pitch3D, mapLoaded]);
 
-  // Render Multi-Plan Routes, Markers, Stations & Hotels whenever plans/activePlan/mapLoaded change
+  // Render Multi-Plan Routes, Markers, Stations & Hotels
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapLoaded) return;
 
-    // Clear old markers
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
 
-    // Remove previous route layers & sources
-    const oldLayers = ["ghost-routes-line", "active-route-glow", "active-route-core", "active-split-leg2"];
+    const oldLayers = [
+      "ghost-routes-line",
+      "active-route-casing",
+      "active-route-core",
+      "active-split-leg2-casing",
+      "active-split-leg2",
+    ];
     for (const lid of oldLayers) {
       if (map.getLayer(lid)) map.removeLayer(lid);
     }
@@ -364,22 +407,21 @@ export default function MapViewport3D({
       source: "ghost-routes-src",
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
-        "line-color": mapTheme === "light" ? "#94A3B8" : "#475569",
-        "line-width": 3,
+        "line-color": mapStyleMode === "satellite" ? "#E2E8F0" : "#64748B",
+        "line-width": 3.5,
         "line-dasharray": [2, 2],
-        "line-opacity": 0.6,
+        "line-opacity": 0.65,
       },
     });
 
-    // Click ghost route on map to switch plans!
     map.on("click", "ghost-routes-line", (e: any) => {
       const pid = e.features?.[0]?.properties?.plan_id;
       if (pid) onSelectPlan(pid);
     });
 
-    // 2. Active Glowing Route (Leg 1 + optional Leg 2 for Split Rail)
+    // 2. Active Google-Maps-Style Casing + Bright Core Line
     const leg1Coords = activePlan.legs[0]?.coordinates || [];
-    const primaryColor = activePlan.mode === "BUS" ? "#13856D" : "#245CC5";
+    const primaryColor = activePlan.mode === "ROAD" ? "#13856D" : "#1A73E8";
 
     if (leg1Coords.length >= 2) {
       map.addSource("active-route-src", {
@@ -397,15 +439,14 @@ export default function MapViewport3D({
       });
 
       map.addLayer({
-        id: "active-route-glow",
+        id: "active-route-casing",
         type: "line",
         source: "active-route-src",
         layout: { "line-cap": "round", "line-join": "round" },
         paint: {
-          "line-color": primaryColor,
-          "line-width": 11,
-          "line-opacity": 0.22,
-          "line-blur": 4,
+          "line-color": "#FFFFFF",
+          "line-width": 9,
+          "line-opacity": 0.95,
         },
       });
 
@@ -416,9 +457,8 @@ export default function MapViewport3D({
         layout: { "line-cap": "round", "line-join": "round" },
         paint: {
           "line-color": primaryColor,
-          "line-width": 4.5,
-          "line-opacity": 0.95,
-          ...(activePlan.mode === "BUS" ? { "line-dasharray": [1.5, 1] } : {}),
+          "line-width": 5,
+          "line-opacity": 1,
         },
       });
     }
@@ -438,15 +478,18 @@ export default function MapViewport3D({
         },
       });
       map.addLayer({
+        id: "active-split-leg2-casing",
+        type: "line",
+        source: "active-split-leg2-src",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#FFFFFF", "line-width": 9, "line-opacity": 0.95 },
+      });
+      map.addLayer({
         id: "active-split-leg2",
         type: "line",
         source: "active-split-leg2-src",
         layout: { "line-cap": "round", "line-join": "round" },
-        paint: {
-          "line-color": "#13856D",
-          "line-width": 4.5,
-          "line-opacity": 0.95,
-        },
+        paint: { "line-color": "#13856D", "line-width": 5, "line-opacity": 1 },
       });
     }
 
@@ -460,21 +503,21 @@ export default function MapViewport3D({
       el.className = "cursor-pointer group relative flex flex-col items-center";
 
       if (isOrigin || isDest || isHub) {
-        const bg = isOrigin ? "#13856D" : isHub ? "#D97706" : "#245CC5";
+        const bg = isOrigin ? "#13856D" : isHub ? "#D97706" : "#1A73E8";
         el.innerHTML = `
-          <div style="background:${bg};" class="px-2 py-0.5 rounded-full text-white text-[10px] font-bold shadow-md border-2 border-white flex items-center space-x-1 whitespace-nowrap transform group-hover:scale-110 transition-transform">
-            <span>${stop.station_code}</span>
-            ${isHub ? '<span style="font-size:9px;opacity:0.9;">(HUB)</span>' : ""}
+          <div style="background:${bg};" class="px-2.5 py-1 rounded-full text-white text-[11px] font-bold shadow-lg border-2 border-white flex items-center space-x-1 whitespace-nowrap transform group-hover:scale-110 transition-transform">
+            <span>${stop.station_name} (${stop.station_code})</span>
+            ${isHub ? '<span style="font-size:9px;opacity:0.9;">· HUB</span>' : ""}
           </div>
-          <div style="background:${bg};" class="w-2.5 h-2.5 rounded-full border-2 border-white shadow -mt-0.5"></div>
+          <div style="background:${bg};" class="w-3 h-3 rounded-full border-2 border-white shadow -mt-1"></div>
         `;
       } else {
         const dotColor = stop.travelled ? "#16835D" : "#FFFFFF";
-        const borderColor = stop.travelled ? "#FFFFFF" : "#245CC5";
+        const borderColor = stop.travelled ? "#FFFFFF" : "#1A73E8";
         el.innerHTML = `
-          <div style="background:${dotColor};border-color:${borderColor};" class="w-3 h-3 rounded-full border-2 shadow-sm group-hover:scale-125 transition-transform"></div>
-          <span class="hidden group-hover:block mt-0.5 px-1.5 py-0.5 rounded bg-white/95 text-[#14233B] text-[9px] font-semibold shadow border border-[#E2E8F0] whitespace-nowrap">
-            ${stop.station_name}
+          <div style="background:${dotColor};border-color:${borderColor};" class="w-3.5 h-3.5 rounded-full border-2 shadow-md group-hover:scale-125 transition-transform"></div>
+          <span class="hidden group-hover:block mt-0.5 px-2 py-0.5 rounded bg-white text-[#14233B] text-[10px] font-semibold shadow-md border border-[#E2E8F0] whitespace-nowrap">
+            ${stop.station_name} (${stop.station_code})
           </span>
         `;
       }
@@ -491,13 +534,13 @@ export default function MapViewport3D({
       markersRef.current.push(marker);
     });
 
-    // 4. Nearby Hotel Pins (StayingAPI)
-    if (showHotels && activePlan.nearby_hotels) {
+    // 4. Nearby Hotel Pins (StayingAPI Real Only)
+    if (showHotels && activePlan.nearby_hotels && activePlan.nearby_hotels.length > 0) {
       activePlan.nearby_hotels.forEach((hotel) => {
         const el = document.createElement("div");
         el.className = "cursor-pointer group";
         el.innerHTML = `
-          <div class="px-1.5 py-0.5 rounded-md bg-white text-[#14233B] border border-[#245CC5]/40 shadow-md text-[10px] font-bold flex items-center space-x-1 hover:bg-[#245CC5] hover:text-white transition-colors">
+          <div class="px-2 py-0.5 rounded-full bg-white text-[#14233B] border border-[#1A73E8] shadow-md text-[10px] font-bold flex items-center space-x-1 hover:bg-[#1A73E8] hover:text-white transition-colors">
             <span>$${hotel.price_per_night}</span>
             <span class="text-[#B7791F]">★${hotel.rating}</span>
           </div>
@@ -514,20 +557,20 @@ export default function MapViewport3D({
       });
     }
 
-    // 5. Fit Camera Bounds to Active Plan
+    // 5. Fit Bounds smoothly
     if (fullRouteCoords.length >= 2) {
       const bounds = new LngLatBounds();
       fullRouteCoords.forEach((c) => bounds.extend(c));
       map.fitBounds(bounds, {
-        padding: { top: 80, bottom: 130, left: 60, right: 60 },
-        pitch: pitch3D ? 55 : 0,
-        duration: 900,
+        padding: { top: 85, bottom: 135, left: 70, right: 70 },
+        pitch: pitch3D ? 48 : 0,
+        duration: 850,
         maxZoom: 12,
       });
     }
-  }, [plans, activePlan, activeStops, fullRouteCoords, mapLoaded, mapTheme, showHotels]);
+  }, [plans, activePlan, activeStops, fullRouteCoords, mapLoaded, mapStyleMode, showHotels]);
 
-  // Update Animated Moving Vehicle Marker (Train / Bus)
+  // Animated Moving Vehicle Marker
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapLoaded || !activePlan) return;
@@ -536,9 +579,9 @@ export default function MapViewport3D({
       const el = document.createElement("div");
       el.className = "relative flex items-center justify-center";
       el.innerHTML = `
-        <div class="absolute w-9 h-9 rounded-full bg-[#245CC5]/25 animate-ping"></div>
-        <div class="relative w-7 h-7 rounded-full bg-[#245CC5] border-2 border-white shadow-lg flex items-center justify-center text-white text-xs font-bold">
-          ${activePlan.mode === "BUS" ? "🚌" : "🚄"}
+        <div class="absolute w-10 h-10 rounded-full bg-[#1A73E8]/30 animate-ping"></div>
+        <div class="relative w-8 h-8 rounded-full bg-[#1A73E8] border-2 border-white shadow-xl flex items-center justify-center text-white text-sm">
+          ${activePlan.mode === "ROAD" ? "🚌" : "🚄"}
         </div>
       `;
       vehicleMarkerRef.current = new Marker({ element: el })
@@ -548,17 +591,17 @@ export default function MapViewport3D({
       vehicleMarkerRef.current.setLngLat(vehicleState.coords);
       const inner = vehicleMarkerRef.current.getElement().querySelectorAll("div")[1];
       if (inner) {
-        inner.textContent = activePlan.mode === "BUS" ? "🚌" : "🚄";
-        inner.style.backgroundColor = activePlan.mode === "BUS" ? "#13856D" : "#245CC5";
+        inner.textContent = activePlan.mode === "ROAD" ? "🚌" : "🚄";
+        inner.style.backgroundColor = activePlan.mode === "ROAD" ? "#13856D" : "#1A73E8";
       }
     }
 
     if (chaseCam && (isPlaying || effectiveTelemetry?.status === "RUNNING")) {
       map.easeTo({
         center: vehicleState.coords,
-        zoom: 10.5,
-        pitch: 62,
-        bearing: vehicleState.bearing || -10,
+        zoom: 11,
+        pitch: 55,
+        bearing: vehicleState.bearing || 0,
         duration: 250,
       });
     }
@@ -571,24 +614,22 @@ export default function MapViewport3D({
     const bounds = new LngLatBounds();
     fullRouteCoords.forEach((c) => bounds.extend(c));
     map.fitBounds(bounds, {
-      padding: { top: 80, bottom: 130, left: 60, right: 60 },
-      pitch: pitch3D ? 55 : 0,
-      bearing: -12,
+      padding: { top: 85, bottom: 135, left: 70, right: 70 },
+      pitch: pitch3D ? 48 : 0,
+      bearing: 0,
       duration: 800,
       maxZoom: 12,
     });
   };
 
   return (
-    <div className="relative w-full h-full min-h-[460px] rounded-2xl overflow-hidden border border-[#E2E8F0] bg-[#E2E8F0] shadow-sm">
-      {/* Map Canvas */}
+    <div className="relative w-full h-full min-h-[480px] rounded-2xl overflow-hidden border border-[#E2E8F0] bg-[#E8EEF5] shadow-sm">
       <div ref={mapContainerRef} className="absolute inset-0 w-full h-full" />
 
-      {/* Top-Right Floating Controls + Weather */}
+      {/* Top-Right Controls: Google Maps Style Switcher + Weather */}
       <div className="absolute top-3 right-3 z-20 flex flex-col items-end space-y-2">
-        {/* Weather Pill */}
         {activePlan?.weather_destination && (
-          <div className="bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl px-3 py-2 shadow-md flex items-center space-x-2.5 text-xs">
+          <div className="bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl px-3 py-2 shadow-md flex items-center space-x-2 text-xs">
             <Wind className="h-4 w-4 text-[#13856D]" />
             <div>
               <div className="font-bold text-[#14233B]">
@@ -601,13 +642,41 @@ export default function MapViewport3D({
           </div>
         )}
 
-        {/* Map Controls */}
-        <div className="bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl p-1.5 shadow-md flex items-center space-x-1">
+        {/* Map / Satellite / Dark & 3D Controls */}
+        <div className="bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl p-1 shadow-md flex items-center space-x-1">
+          <button
+            onClick={() => setMapStyleMode("map")}
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+              mapStyleMode === "map" ? "bg-[#1A73E8] text-white" : "text-[#64748B] hover:bg-[#F4F7FC]"
+            }`}
+          >
+            Map
+          </button>
+          <button
+            onClick={() => setMapStyleMode("satellite")}
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors ${
+              mapStyleMode === "satellite" ? "bg-[#1A73E8] text-white" : "text-[#64748B] hover:bg-[#F4F7FC]"
+            }`}
+          >
+            <Satellite className="h-3 w-3" />
+            <span>Satellite</span>
+          </button>
+          <button
+            onClick={() => setMapStyleMode("dark")}
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+              mapStyleMode === "dark" ? "bg-[#14233B] text-white" : "text-[#64748B] hover:bg-[#F4F7FC]"
+            }`}
+          >
+            Dark
+          </button>
+
+          <div className="w-px h-4 bg-[#E2E8F0] mx-0.5" />
+
           <button
             onClick={() => setPitch3D((p) => !p)}
-            title="Toggle 3D Tilt & Terrain"
+            title="Toggle 3D Tilt"
             className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors ${
-              pitch3D ? "bg-[#245CC5] text-white" : "text-[#64748B] hover:bg-[#F4F7FC]"
+              pitch3D ? "bg-[#245CC5]/15 text-[#245CC5]" : "text-[#64748B] hover:bg-[#F4F7FC]"
             }`}
           >
             <Building2 className="h-3.5 w-3.5" />
@@ -616,7 +685,7 @@ export default function MapViewport3D({
 
           <button
             onClick={() => setChaseCam((c) => !c)}
-            title="Follow Vehicle Chase Camera"
+            title="Follow Vehicle"
             className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors ${
               chaseCam ? "bg-[#13856D] text-white" : "text-[#64748B] hover:bg-[#F4F7FC]"
             }`}
@@ -626,36 +695,16 @@ export default function MapViewport3D({
           </button>
 
           <button
-            onClick={() => setShowHotels((s) => !s)}
-            title="Toggle StayingAPI Hotel Pins"
-            className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors ${
-              showHotels ? "bg-[#245CC5]/10 text-[#245CC5]" : "text-[#64748B] hover:bg-[#F4F7FC]"
-            }`}
-          >
-            <MapPin className="h-3.5 w-3.5" />
-            <span>Stays</span>
-          </button>
-
-          <button
-            onClick={() => setMapTheme((t) => (t === "light" ? "dark" : "light"))}
-            title="Switch Map Style"
-            className="px-2 py-1 rounded-lg text-[11px] font-semibold text-[#64748B] hover:bg-[#F4F7FC] flex items-center space-x-1"
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span>{mapTheme === "light" ? "Dark" : "Light"}</span>
-          </button>
-
-          <button
             onClick={handleResetView}
-            title="Reset Camera to Full Route"
-            className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F4F7FC] hover:text-[#245CC5]"
+            title="Reset Route Bounds"
+            className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F4F7FC] hover:text-[#1A73E8]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
-      {/* Clicked Station / Hotel Inspector Card */}
+      {/* Clicked Station / Hotel Inspector */}
       {(selectedStop || selectedHotel) && (
         <div className="absolute top-16 left-3 z-20 w-72 bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl p-3.5 shadow-lg text-xs space-y-2">
           <div className="flex items-start justify-between">
@@ -663,20 +712,20 @@ export default function MapViewport3D({
               {selectedStop ? (
                 <>
                   <div className="flex items-center space-x-1.5">
-                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#245CC5]/10 text-[#245CC5]">
+                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#1A73E8]/10 text-[#1A73E8]">
                       {selectedStop.station_code}
                     </span>
                     <span className="font-bold text-[#14233B]">{selectedStop.station_name}</span>
                   </div>
                   <div className="text-[11px] text-[#64748B] mt-1">
-                    {selectedStop.travelled ? "✓ Departed / Travelled" : "Upcoming Stop"} · Dist: {selectedStop.distance_km} km
+                    {selectedStop.travelled ? "✓ Departed / Travelled" : "Scheduled Stop"} · {selectedStop.distance_km} km
                   </div>
                 </>
               ) : selectedHotel ? (
                 <>
                   <div className="font-bold text-[#14233B] line-clamp-1">{selectedHotel.name}</div>
                   <div className="text-[11px] text-[#64748B] mt-0.5">
-                    {selectedHotel.source_platform} · ★ {selectedHotel.rating} ({selectedHotel.review_count})
+                    {selectedHotel.source_platform} · ★ {selectedHotel.rating}
                   </div>
                 </>
               ) : null}
@@ -695,9 +744,9 @@ export default function MapViewport3D({
           {selectedStop && (
             <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[#E2E8F0] text-[11px]">
               <div>
-                <span className="text-[#64748B] block">Scheduled / ETD</span>
+                <span className="text-[#64748B] block">Arr / Dep</span>
                 <strong className="text-[#14233B] font-mono">
-                  {selectedStop.scheduled_departure || selectedStop.scheduled_arrival || "—"}
+                  {selectedStop.scheduled_arrival || "Start"} / {selectedStop.scheduled_departure || "End"}
                 </strong>
               </div>
               <div>
@@ -712,7 +761,7 @@ export default function MapViewport3D({
                     onRequestHotelsNear(selectedStop.station_name);
                     setSelectedStop(null);
                   }}
-                  className="col-span-2 mt-1 w-full py-1.5 rounded-lg bg-[#F4F7FC] hover:bg-[#245CC5] text-[#245CC5] hover:text-white font-semibold border border-[#245CC5]/20 transition-colors"
+                  className="col-span-2 mt-1 w-full py-1.5 rounded-lg bg-[#F4F7FC] hover:bg-[#1A73E8] text-[#1A73E8] hover:text-white font-semibold border border-[#1A73E8]/20 transition-colors"
                 >
                   Find Hotels Near {selectedStop.station_code}
                 </button>
@@ -729,7 +778,7 @@ export default function MapViewport3D({
                 href={selectedHotel.external_booking_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-2.5 py-1 rounded-lg bg-[#245CC5] text-white font-semibold flex items-center space-x-1"
+                className="px-2.5 py-1 rounded-lg bg-[#1A73E8] text-white font-semibold flex items-center space-x-1"
               >
                 <span>Open {selectedHotel.source_platform}</span>
                 <ExternalLink className="h-3 w-3" />
@@ -739,29 +788,22 @@ export default function MapViewport3D({
         </div>
       )}
 
-      {/* Bottom Floating Live Telemetry & Time-Machine Scrubber HUD */}
+      {/* Bottom Floating Live Telemetry & Scrubber */}
       {activePlan && (
         <div className="absolute bottom-3 left-3 right-3 z-20 bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl p-3 shadow-lg space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {/* Active Mode & Live Status */}
             <div className="flex items-center space-x-2 min-w-0">
               <div
                 className={`h-7 w-7 rounded-lg flex items-center justify-center shrink-0 text-white ${
-                  activePlan.mode === "BUS" ? "bg-[#13856D]" : "bg-[#245CC5]"
+                  activePlan.mode === "ROAD" ? "bg-[#13856D]" : "bg-[#1A73E8]"
                 }`}
               >
-                {activePlan.mode === "BUS" ? <Bus className="h-4 w-4" /> : <Train className="h-4 w-4" />}
+                {activePlan.mode === "ROAD" ? <Bus className="h-4 w-4" /> : <Train className="h-4 w-4" />}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center space-x-1.5">
                   <span className="font-bold text-xs text-[#14233B] truncate">{activePlan.label}</span>
-                  <span
-                    className={`px-1.5 py-0.2 rounded text-[9px] font-bold shrink-0 ${
-                      activePlan.is_demo
-                        ? "bg-[#B7791F]/15 text-[#B7791F]"
-                        : "bg-[#16835D]/15 text-[#16835D]"
-                    }`}
-                  >
+                  <span className="px-1.5 py-0.2 rounded text-[9px] font-bold shrink-0 bg-[#16835D]/15 text-[#16835D]">
                     {activePlan.badge}
                   </span>
                 </div>
@@ -772,7 +814,6 @@ export default function MapViewport3D({
               </div>
             </div>
 
-            {/* Live GPS vs Preview Scrubber Switch */}
             <div className="flex items-center space-x-1.5">
               <button
                 onClick={() => {
@@ -799,7 +840,7 @@ export default function MapViewport3D({
                 }}
                 className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center space-x-1 transition-colors ${
                   trackingMode === "playback"
-                    ? "bg-[#245CC5] text-white"
+                    ? "bg-[#1A73E8] text-white"
                     : "bg-[#F4F7FC] text-[#64748B] border border-[#E2E8F0]"
                 }`}
               >
@@ -808,7 +849,7 @@ export default function MapViewport3D({
                 ) : (
                   <Play className="h-3 w-3" />
                 )}
-                <span>{trackingMode === "playback" && isPlaying ? "PAUSE" : "SIMULATE"}</span>
+                <span>{trackingMode === "playback" && isPlaying ? "PAUSE" : "PREVIEW"}</span>
               </button>
 
               {trackingMode === "playback" && (
@@ -822,7 +863,6 @@ export default function MapViewport3D({
             </div>
           </div>
 
-          {/* Interactive Timeline Progress Slider */}
           <div className="flex items-center space-x-2.5 text-[10px] font-mono text-[#64748B]">
             <span className="font-bold text-[#13856D]">{activePlan.origin.station_code}</span>
             <input
@@ -836,9 +876,9 @@ export default function MapViewport3D({
                 setIsPlaying(false);
                 setProgress(Number(e.target.value));
               }}
-              className="flex-1 accent-[#245CC5] h-1.5 bg-[#E2E8F0] rounded-lg cursor-pointer"
+              className="flex-1 accent-[#1A73E8] h-1.5 bg-[#E2E8F0] rounded-lg cursor-pointer"
             />
-            <span className="font-bold text-[#245CC5]">{activePlan.destination.station_code}</span>
+            <span className="font-bold text-[#1A73E8]">{activePlan.destination.station_code}</span>
             <span className="w-9 text-right font-bold text-[#14233B]">{Math.round(progress)}%</span>
           </div>
         </div>

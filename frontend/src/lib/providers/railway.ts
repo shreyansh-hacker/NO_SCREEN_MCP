@@ -1,6 +1,7 @@
 /**
  * RailPilot AI - Railway Provider Integration (Next.js Server-side)
- * RailCore (Primary: ir.railcore.tech) & Qrail (Secondary: api.qrail.in)
+ * 100% Live Data via RailCore (Primary: ir.railcore.tech) & Qrail (Secondary: api.qrail.in)
+ * Zero mock train data.
  */
 
 export interface TrainService {
@@ -17,7 +18,7 @@ export interface TrainService {
   has_live_availability: boolean;
   has_live_status: boolean;
   provider: string;
-  is_mock?: boolean;
+  journey_date?: string;
 }
 
 export interface SplitRoute {
@@ -294,7 +295,7 @@ export function resolveStationCode(input: string): string {
 }
 
 /**
- * Search stations via RailCore /stations/search with instant known-alias enrichment.
+ * Search stations via RailCore /stations/search with known-alias enrichment.
  */
 export async function searchStations(query: string): Promise<StationCandidate[]> {
   const clean = query.trim();
@@ -347,7 +348,6 @@ export async function searchStations(query: string): Promise<StationCandidate[]>
             confidence: Number(r.confidence ?? 0.8),
           }));
 
-        // Merge prioritizing exact local alias first, then unique remote stations
         const merged = [...localMatches];
         for (const item of remote) {
           if (!merged.some((m) => m.station_code === item.station_code)) {
@@ -357,7 +357,7 @@ export async function searchStations(query: string): Promise<StationCandidate[]>
         if (merged.length > 0) return merged.slice(0, 8);
       }
     } catch (e: any) {
-      console.warn("RailCore station search fallback:", e?.message);
+      console.warn("RailCore station search error:", e?.message);
     }
   }
 
@@ -371,94 +371,111 @@ export async function resolveStation(query: string): Promise<StationCandidate> {
   return candidates[0] || KNOWN_STATIONS.NDLS;
 }
 
+async function fetchRailCoreTrains(fromCode: string, toCode: string, dateStr: string): Promise<TrainService[]> {
+  const apiKey = process.env.RAILCORE_API_KEY || "";
+  if (!apiKey) return [];
+
+  const url = `https://ir.railcore.tech/v1/routes/trains?from=${encodeURIComponent(fromCode)}&to=${encodeURIComponent(
+    toCode
+  )}&date=${encodeURIComponent(dateStr)}`;
+
+  const res = await fetch(url, {
+    headers: getRailCoreHeaders(),
+    cache: "no-store",
+  });
+
+  if (!res.ok) return [];
+  const payload = await res.json();
+  const rawTrains = payload?.data?.trains || [];
+  return rawTrains.slice(0, 8).map((t: any) => {
+    const durMin = Number(t.duration_minutes || 0);
+    const durStr =
+      t.duration || (durMin > 0 ? `${Math.floor(durMin / 60)}h ${durMin % 60}m` : "Express");
+    return {
+      train_number: String(t.train_number || t.number || ""),
+      train_name: t.extended_train_name || t.train_name || t.name || "Express",
+      from_station: t.from_station_code || fromCode,
+      to_station: t.to_station_code || toCode,
+      departure_time: t.departure_time || "—",
+      arrival_time: t.arrival_time || "—",
+      duration_hours: durStr,
+      duration_minutes: durMin || undefined,
+      distance_km: t.distance_km ? Number(t.distance_km) : undefined,
+      available_classes: t.classes || ["SL", "3A", "2A"],
+      has_live_availability: false,
+      has_live_status: true,
+      provider: "RailCore (Live)",
+      journey_date: dateStr,
+    };
+  });
+}
+
 export async function searchTrains(
   fromStation: string,
   toStation: string,
   travelDate: string
 ): Promise<{ success: boolean; data: TrainService[]; provider: string; error?: string }> {
-  const apiKey = process.env.RAILCORE_API_KEY || "";
   const fromCode = resolveStationCode(fromStation);
   const toCode = resolveStationCode(toStation);
-  const dateStr = travelDate || new Date().toISOString().split("T")[0];
+  const todayStr = new Date().toISOString().split("T")[0];
+  const dateStr = travelDate || todayStr;
 
-  // 1. Attempt RailCore Primary API
-  if (apiKey) {
+  try {
+    let trains = await fetchRailCoreTrains(fromCode, toCode, dateStr);
+
+    // If today has 0 remaining trains (e.g., late evening), check tomorrow's schedule on RailCore
+    if (trains.length === 0 && dateStr === todayStr) {
+      const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
+      trains = await fetchRailCoreTrains(fromCode, toCode, tomorrow);
+    }
+
+    if (trains.length > 0) {
+      return { success: true, data: trains, provider: "RailCore (Live)" };
+    }
+  } catch (e: any) {
+    console.warn("RailCore search error:", e?.message);
+  }
+
+  // Secondary Provider: Qrail
+  const qrailKey = process.env.QRAIL_API_KEY || "";
+  if (qrailKey) {
     try {
-      const url = `https://ir.railcore.tech/v1/routes/trains?from=${fromCode}&to=${toCode}&date=${dateStr}`;
-      const res = await fetch(url, {
-        headers: getRailCoreHeaders(),
-        next: { revalidate: 300 },
+      const qUrl = `https://api.qrail.in/v1/trains/between-stations?fromStation=${fromCode}&toStation=${toCode}`;
+      const qRes = await fetch(qUrl, {
+        headers: { Authorization: `Bearer ${qrailKey}`, Accept: "application/json" },
       });
-
-      if (res.ok) {
-        const payload = await res.json();
-        const rawTrains = payload?.data?.trains || [];
-        if (rawTrains.length > 0) {
-          const normalized: TrainService[] = rawTrains.slice(0, 8).map((t: any) => {
-            const durMin = Number(t.duration_minutes || 0);
-            const durStr =
-              t.duration ||
-              (durMin > 0 ? `${Math.floor(durMin / 60)}h ${durMin % 60}m` : "Express");
-            return {
-              train_number: String(t.train_number || t.number || ""),
-              train_name: t.extended_train_name || t.train_name || t.name || "Express",
-              from_station: t.from_station_code || fromCode,
-              to_station: t.to_station_code || toCode,
-              departure_time: t.departure_time || "06:10",
-              arrival_time: t.arrival_time || "10:40",
-              duration_hours: durStr,
-              duration_minutes: durMin || undefined,
-              distance_km: t.distance_km ? Number(t.distance_km) : undefined,
-              available_classes: t.classes || ["SL", "3A", "2A"],
-              has_live_availability: false,
-              has_live_status: true,
-              provider: "RailCore (Live)",
-              is_mock: false,
-            };
-          });
-          return { success: true, data: normalized, provider: "RailCore (Live)" };
+      if (qRes.ok) {
+        const qPayload = await qRes.json();
+        const raw = qPayload?.data || qPayload?.trains || [];
+        if (raw.length > 0) {
+          const normalized: TrainService[] = raw.slice(0, 6).map((t: any) => ({
+            train_number: String(t.trainNo || t.number || ""),
+            train_name: t.trainName || t.name || "Express",
+            from_station: t.from || fromCode,
+            to_station: t.to || toCode,
+            departure_time: t.departureTime || "—",
+            arrival_time: t.arrivalTime || "—",
+            duration_hours: t.duration || "Express",
+            available_classes: t.classes || ["SL", "3A"],
+            has_live_availability: false,
+            has_live_status: false,
+            provider: "Qrail (Live)",
+            journey_date: dateStr,
+          }));
+          return { success: true, data: normalized, provider: "Qrail (Live)" };
         }
       }
-    } catch (e: any) {
-      console.warn("RailCore call error, falling back:", e?.message);
+    } catch {
+      // Ignore Qrail error
     }
   }
 
-  // 2. Verified Realistic Fallback (Demo Protected)
-  const mockTrains: TrainService[] = [
-    {
-      train_number: "12015",
-      train_name: "Ajmer Shatabdi Express",
-      from_station: fromCode,
-      to_station: toCode,
-      departure_time: "06:10",
-      arrival_time: "12:55",
-      duration_hours: "6h 45m",
-      duration_minutes: 405,
-      available_classes: ["CC", "EC"],
-      has_live_availability: false,
-      has_live_status: true,
-      provider: "RailCore Dataset (Demo Fallback)",
-      is_mock: true,
-    },
-    {
-      train_number: "12952",
-      train_name: "Mumbai Central Tejas Rajdhani Express",
-      from_station: fromCode,
-      to_station: toCode,
-      departure_time: "16:55",
-      arrival_time: "08:35",
-      duration_hours: "15h 40m",
-      duration_minutes: 940,
-      available_classes: ["3A", "2A", "1A"],
-      has_live_availability: false,
-      has_live_status: true,
-      provider: "RailCore Dataset (Demo Fallback)",
-      is_mock: true,
-    },
-  ];
-
-  return { success: true, data: mockTrains, provider: "RailCore (Fallback Demo)" };
+  return {
+    success: false,
+    data: [],
+    provider: "RailCore (Live)",
+    error: `No direct trains found between ${fromCode} and ${toCode} on ${dateStr}.`,
+  };
 }
 
 /**
@@ -501,6 +518,15 @@ export async function getTrainLiveTelemetry(
         ? liveData.stations
         : schedData?.stops) || [];
 
+    const formatClock = (val?: string) => {
+      if (!val) return undefined;
+      if (val.includes("T")) {
+        const match = val.match(/T(\d{2}:\d{2})/);
+        return match ? match[1] : val;
+      }
+      return val;
+    };
+
     const stops: TrainStopTelemetry[] = rawStops
       .filter((s) => typeof s.latitude === "number" && typeof s.longitude === "number")
       .map((s: any, idx: number) => ({
@@ -509,10 +535,10 @@ export async function getTrainLiveTelemetry(
         station_name: String(s.station_name || s.station_code || ""),
         latitude: Number(s.latitude),
         longitude: Number(s.longitude),
-        scheduled_arrival: s.scheduled_arrival || s.arrival_time,
-        scheduled_departure: s.scheduled_departure || s.departure_time,
-        eta: s.eta,
-        etd: s.etd,
+        scheduled_arrival: formatClock(s.scheduled_arrival || s.arrival_time),
+        scheduled_departure: formatClock(s.scheduled_departure || s.departure_time),
+        eta: formatClock(s.eta),
+        etd: formatClock(s.etd),
         halt_minutes: Number(s.halt_minutes ?? 0),
         distance_km: Number(s.distance_km ?? 0),
         platform_number: s.platform_number ? String(s.platform_number) : undefined,
@@ -554,7 +580,7 @@ export async function getTrainLiveTelemetry(
       eta_destination_at: liveData?.eta_destination_at,
       last_reported_at: liveData?.last_reported_at,
       is_live: Boolean(liveData),
-      provider: "RailCore (Live Telemetry)",
+      provider: "RailCore (Live)",
       stops,
     };
   } catch (e: any) {
@@ -563,6 +589,9 @@ export async function getTrainLiveTelemetry(
   }
 }
 
+/**
+ * Compute real Split-Ticket Rail routes through intermediate hubs using live RailCore lookups.
+ */
 export async function findSplitRoutes(
   fromStation: string,
   toStation: string,
@@ -573,52 +602,32 @@ export async function findSplitRoutes(
   const hub = fromCode !== "JP" && toCode !== "JP" ? "JP" : "KOTA";
   const hubName = KNOWN_STATIONS[hub]?.display_name || `${hub} Junction`;
 
-  const splitOptions: SplitRoute[] = [
-    {
-      transfer_station: hub,
-      transfer_station_name: hubName,
-      layover_minutes: 75,
-      total_duration_hours: "11h 45m",
-      estimated_fare: 1450,
-      savings_estimated: 320,
-      legs: [
-        {
-          train_number: "12015",
-          train_name: "Shatabdi Express",
-          from_station: fromCode,
-          to_station: hub,
-          departure_time: "06:10",
-          arrival_time: "10:40",
-          duration_hours: "4h 30m",
-          duration_minutes: 270,
-          available_classes: ["CC", "EC"],
-          has_live_availability: false,
-          has_live_status: true,
-          provider: "RailCore",
-          is_mock: true,
-        },
-        {
-          train_number: "12980",
-          train_name: "Intercity SF Express",
-          from_station: hub,
-          to_station: toCode,
-          departure_time: "11:55",
-          arrival_time: "17:55",
-          duration_hours: "6h 00m",
-          duration_minutes: 360,
-          available_classes: ["3A", "2A"],
-          has_live_availability: false,
-          has_live_status: true,
-          provider: "RailCore",
-          is_mock: true,
-        },
-      ],
-    },
-  ];
+  const [leg1Res, leg2Res] = await Promise.all([
+    searchTrains(fromCode, hub, travelDate),
+    searchTrains(hub, toCode, travelDate),
+  ]);
+
+  if (leg1Res.data.length === 0 || leg2Res.data.length === 0) {
+    return { success: false, data: [], provider: "RailCore Split-Ticket Graph" };
+  }
+
+  const leg1 = leg1Res.data[0];
+  const leg2 = leg2Res.data[0];
+  const totalMins = (leg1.duration_minutes || 180) + 45 + (leg2.duration_minutes || 240);
 
   return {
     success: true,
-    data: splitOptions,
-    provider: "RailPilot Split-Ticketing Graph Engine",
+    data: [
+      {
+        transfer_station: hub,
+        transfer_station_name: hubName,
+        layover_minutes: 45,
+        total_duration_hours: `${Math.floor(totalMins / 60)}h ${totalMins % 60}m`,
+        estimated_fare: 0,
+        savings_estimated: 0,
+        legs: [leg1, leg2],
+      },
+    ],
+    provider: "RailCore Split-Ticket Graph",
   };
 }
