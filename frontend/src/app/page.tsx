@@ -74,6 +74,7 @@ export default function HomePage() {
 
   const [plans, setPlans] = useState<JourneyPlan[]>([]);
   const [activePlanId, setActivePlanId] = useState<string>("");
+  const [railNotice, setRailNotice] = useState<string | null>(null);
   const [standaloneTelemetry, setStandaloneTelemetry] = useState<TrainLiveTelemetry | null>(null);
   const [focusStopCoords, setFocusStopCoords] = useState<[number, number] | null>(null);
 
@@ -124,6 +125,7 @@ export default function HomePage() {
           setActivePlanId(data.active_plan_id || data.plans[0].plan_id);
           setOriginQuery(data.origin.station_code);
           setDestQuery(data.destination.station_code);
+          setRailNotice(data.rail_notice || null);
           setLeftTab("details");
         }
       }
@@ -302,6 +304,12 @@ export default function HomePage() {
                   </span>
                   <span className="text-[10px] text-[#64748B]">Click a plan to inspect & map</span>
                 </div>
+
+                {railNotice && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-[#B7791F]/10 border border-[#B7791F]/25 text-[11px] text-[#8B5A12] font-medium">
+                    {railNotice}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto pr-0.5">
                   {plans.map((plan) => {

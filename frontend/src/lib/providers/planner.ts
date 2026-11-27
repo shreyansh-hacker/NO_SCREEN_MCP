@@ -73,6 +73,7 @@ export interface MultiModalPlanResult {
   active_plan_id: string;
   weather_destination?: WeatherData;
   nearby_hotels: GeoStayPin[];
+  rail_notice?: string;
 }
 
 function haversineKm(lon1: number, lat1: number, lon2: number, lat2: number): number {
@@ -456,6 +457,13 @@ export async function buildMultiModalPlans(
     ],
   });
 
+  const railNotice =
+    directTrains.length === 0 && trainsRes.error
+      ? trainsRes.error.includes("429") || trainsRes.error.includes("RATE_LIMITED")
+        ? "RailCore free-tier daily quota reached (HTTP 429). Real OSRM highway route, Open-Meteo weather, and Map view remain live."
+        : trainsRes.error
+      : undefined;
+
   return {
     origin,
     destination,
@@ -463,5 +471,6 @@ export async function buildMultiModalPlans(
     active_plan_id: plans[0]?.plan_id || "plan_road_osrm",
     weather_destination: weatherDestRes.data,
     nearby_hotels: nearbyHotels,
+    rail_notice: railNotice,
   };
 }
