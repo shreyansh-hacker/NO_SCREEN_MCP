@@ -97,7 +97,6 @@ export default function HomePage() {
   useEffect(() => {
     const today = new Date().toISOString().split("T")[0];
     setTravelDate(today);
-    fetch("/api/health").catch(() => {});
     handleDirectRoutePlan("KSG", "NDLS", today);
   }, []);
 

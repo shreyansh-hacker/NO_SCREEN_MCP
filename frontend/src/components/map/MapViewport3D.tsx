@@ -162,9 +162,10 @@ export default function MapViewport3D({
     }
   }, [activePlanId]);
 
-  // Live 30s polling
+  // Live 60s polling only when train is actively RUNNING
   useEffect(() => {
     if (trackingMode !== "live" || !activePlan) return;
+    if (effectiveTelemetry && effectiveTelemetry.status !== "RUNNING") return;
     const railLeg = activePlan.legs.find((l) => l.mode === "RAIL");
     if (!railLeg) return;
 
@@ -186,9 +187,9 @@ export default function MapViewport3D({
       }
     };
 
-    const timer = setInterval(poll, 30000);
+    const timer = setInterval(poll, 60000);
     return () => clearInterval(timer);
-  }, [trackingMode, activePlan]);
+  }, [trackingMode, activePlan, effectiveTelemetry?.status]);
 
   // Playback animation loop
   useEffect(() => {

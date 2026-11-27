@@ -214,10 +214,11 @@ export async function buildMultiModalPlans(
       ? await findSplitRoutes(origin.station_code, destination.station_code, dateStr)
       : { success: false, data: [], provider: "RailCore" };
 
-  // Fetch live telemetry for the primary train (and secondary if available) to stay fast & within rate limits
-  const telemetries = await Promise.all(
-    topTrains.slice(0, 2).map((t) => getTrainLiveTelemetry(t.train_number, t.journey_date))
-  );
+  // Fetch live telemetry for the primary train only on initial load (preserves RailCore rate limits)
+  const primaryTel = topTrains[0]
+    ? await getTrainLiveTelemetry(topTrains[0].train_number, topTrains[0].journey_date)
+    : null;
+  const telemetries = [primaryTel, null, null];
 
   // Only real StayingAPI hotels (zero fake hotels)
   const nearbyHotels: GeoStayPin[] = (staysRes.data || []).slice(0, 5).map((h, i) => {

@@ -371,11 +371,23 @@ export async function resolveStation(query: string): Promise<StationCandidate> {
   return candidates[0] || KNOWN_STATIONS.NDLS;
 }
 
+// In-memory warm-instance caches to protect RailCore rate limits
+const routeCache = new Map<string, { ts: number; data: TrainService[] }>();
+const telemetryCache = new Map<string, { ts: number; data: TrainLiveTelemetry }>();
+const ROUTE_CACHE_TTL_MS = 15 * 60 * 1000;
+const TELEMETRY_CACHE_TTL_MS = 2 * 60 * 1000;
+
 async function fetchRailCoreTrains(
   fromCode: string,
   toCode: string,
   dateStr: string
 ): Promise<{ trains: TrainService[]; status: number; detail?: string }> {
+  const cacheKey = `${fromCode}:${toCode}:${dateStr}`;
+  const cached = routeCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < ROUTE_CACHE_TTL_MS) {
+    return { trains: cached.data, status: 200 };
+  }
+
   const apiKey = (process.env.RAILCORE_API_KEY || "").trim();
   if (!apiKey) return { trains: [], status: 0, detail: "Missing RAILCORE_API_KEY" };
 
@@ -383,10 +395,18 @@ async function fetchRailCoreTrains(
     toCode
   )}&date=${encodeURIComponent(dateStr)}`;
 
-  const res = await fetch(url, {
+  let res = await fetch(url, {
     headers: getRailCoreHeaders(),
     next: { revalidate: 300 },
   });
+
+  if (res.status === 429) {
+    await new Promise((r) => setTimeout(r, 1200));
+    res = await fetch(url, {
+      headers: getRailCoreHeaders(),
+      next: { revalidate: 300 },
+    });
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
@@ -395,7 +415,7 @@ async function fetchRailCoreTrains(
   }
   const payload = await res.json();
   const rawTrains = payload?.data?.trains || [];
-  const trains = rawTrains.slice(0, 8).map((t: any) => {
+  const trains: TrainService[] = rawTrains.slice(0, 8).map((t: any) => {
     const durMin = Number(t.duration_minutes || 0);
     const durStr =
       t.duration || (durMin > 0 ? `${Math.floor(durMin / 60)}h ${durMin % 60}m` : "Express");
@@ -416,6 +436,9 @@ async function fetchRailCoreTrains(
       journey_date: dateStr,
     };
   });
+  if (trains.length > 0) {
+    routeCache.set(cacheKey, { ts: Date.now(), data: trains });
+  }
   return { trains, status: res.status };
 }
 
@@ -500,30 +523,36 @@ export async function getTrainLiveTelemetry(
   trainNumber: string,
   startDate?: string
 ): Promise<TrainLiveTelemetry | null> {
-  const apiKey = process.env.RAILCORE_API_KEY || "";
+  const apiKey = (process.env.RAILCORE_API_KEY || "").trim();
   if (!apiKey || !trainNumber) return null;
+
+  const cacheKey = `${trainNumber}:${startDate || "today"}`;
+  const cached = telemetryCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < TELEMETRY_CACHE_TTL_MS) {
+    return cached.data;
+  }
 
   try {
     const liveUrl = `https://ir.railcore.tech/v1/trains/${encodeURIComponent(trainNumber)}/live${
       startDate ? `?start_date=${encodeURIComponent(startDate)}` : ""
     }`;
-    const schedUrl = `https://ir.railcore.tech/v1/trains/${encodeURIComponent(trainNumber)}/schedule`;
 
-    const [liveRes, schedRes] = await Promise.all([
-      fetch(liveUrl, { headers: getRailCoreHeaders(), cache: "no-store" }),
-      fetch(schedUrl, { headers: getRailCoreHeaders(), next: { revalidate: 3600 } }),
-    ]);
-
+    const liveRes = await fetch(liveUrl, { headers: getRailCoreHeaders(), next: { revalidate: 60 } });
     let liveData: any = null;
     if (liveRes.ok) {
       const lp = await liveRes.json();
       liveData = lp?.data;
     }
 
+    // Only call /schedule if /live did not return stations[] (saves 50% RailCore quota)
     let schedData: any = null;
-    if (schedRes.ok) {
-      const sp = await schedRes.json();
-      schedData = sp?.data;
+    if (!liveData?.stations || liveData.stations.length === 0) {
+      const schedUrl = `https://ir.railcore.tech/v1/trains/${encodeURIComponent(trainNumber)}/schedule`;
+      const schedRes = await fetch(schedUrl, { headers: getRailCoreHeaders(), next: { revalidate: 3600 } });
+      if (schedRes.ok) {
+        const sp = await schedRes.json();
+        schedData = sp?.data;
+      }
     }
 
     if (!liveData && !schedData) return null;
@@ -575,7 +604,7 @@ export async function getTrainLiveTelemetry(
         ? (rawStatus as TrainLiveTelemetry["status"])
         : "UNKNOWN";
 
-    return {
+    const result: TrainLiveTelemetry = {
       train_number: String(liveData?.train_number || schedData?.train_number || trainNumber),
       train_name: String(liveData?.train_name || schedData?.train_name || `Train ${trainNumber}`),
       journey_date: String(liveData?.journey_date || new Date().toISOString().split("T")[0]),
@@ -598,6 +627,8 @@ export async function getTrainLiveTelemetry(
       provider: "RailCore (Live)",
       stops,
     };
+    telemetryCache.set(cacheKey, { ts: Date.now(), data: result });
+    return result;
   } catch (e: any) {
     console.warn("RailCore telemetry error:", e?.message);
     return null;
