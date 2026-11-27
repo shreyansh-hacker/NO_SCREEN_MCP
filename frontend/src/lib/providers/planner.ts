@@ -197,9 +197,8 @@ export async function buildMultiModalPlans(
     resolveStation(toQuery),
   ]);
 
-  const [trainsRes, splitRes, weatherOriginRes, weatherDestRes, staysRes, roadRoute] = await Promise.all([
+  const [trainsRes, weatherOriginRes, weatherDestRes, staysRes, roadRoute] = await Promise.all([
     searchTrains(origin.station_code, destination.station_code, dateStr),
-    findSplitRoutes(origin.station_code, destination.station_code, dateStr),
     getWeatherForecast(origin.city || origin.station_name, dateStr),
     getWeatherForecast(destination.city || destination.station_name, dateStr),
     searchStays(destination.city || destination.station_name, "", ""),
@@ -209,9 +208,15 @@ export async function buildMultiModalPlans(
   const directTrains = trainsRes.data || [];
   const topTrains = directTrains.slice(0, 3);
 
-  // Fetch live telemetry for top 3 direct trains in parallel
+  // Only compute Split-Ticket route if fewer than 2 direct trains exist (avoids RailCore 429 burst)
+  const splitRes =
+    directTrains.length < 2
+      ? await findSplitRoutes(origin.station_code, destination.station_code, dateStr)
+      : { success: false, data: [], provider: "RailCore" };
+
+  // Fetch live telemetry for the primary train (and secondary if available) to stay fast & within rate limits
   const telemetries = await Promise.all(
-    topTrains.map((t) => getTrainLiveTelemetry(t.train_number, t.journey_date))
+    topTrains.slice(0, 2).map((t) => getTrainLiveTelemetry(t.train_number, t.journey_date))
   );
 
   // Only real StayingAPI hotels (zero fake hotels)

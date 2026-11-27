@@ -270,7 +270,7 @@ const ALIAS_MAP: Record<string, string> = {
 };
 
 function getRailCoreHeaders(): Record<string, string> {
-  const apiKey = process.env.RAILCORE_API_KEY || "";
+  const apiKey = (process.env.RAILCORE_API_KEY || "").trim();
   return {
     "X-RailCore-Key": apiKey,
     Authorization: `Bearer ${apiKey}`,
@@ -372,7 +372,7 @@ export async function resolveStation(query: string): Promise<StationCandidate> {
 }
 
 async function fetchRailCoreTrains(fromCode: string, toCode: string, dateStr: string): Promise<TrainService[]> {
-  const apiKey = process.env.RAILCORE_API_KEY || "";
+  const apiKey = (process.env.RAILCORE_API_KEY || "").trim();
   if (!apiKey) return [];
 
   const url = `https://ir.railcore.tech/v1/routes/trains?from=${encodeURIComponent(fromCode)}&to=${encodeURIComponent(
@@ -381,10 +381,13 @@ async function fetchRailCoreTrains(fromCode: string, toCode: string, dateStr: st
 
   const res = await fetch(url, {
     headers: getRailCoreHeaders(),
-    cache: "no-store",
+    next: { revalidate: 300 },
   });
 
-  if (!res.ok) return [];
+  if (!res.ok) {
+    console.warn(`RailCore routes/trains HTTP ${res.status} for ${fromCode}->${toCode} on ${dateStr}`);
+    return [];
+  }
   const payload = await res.json();
   const rawTrains = payload?.data?.trains || [];
   return rawTrains.slice(0, 8).map((t: any) => {
