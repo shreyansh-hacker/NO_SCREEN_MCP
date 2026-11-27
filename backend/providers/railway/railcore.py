@@ -18,7 +18,7 @@ class RailCoreProvider(RailwayProvider):
     def __init__(self, api_key: Optional[str] = None):
         super().__init__(name="railcore", enabled=True, priority=1)
         self.api_key = api_key or settings.RAILCORE_API_KEY
-        self.base_url = "https://api.railcore.tech/v1"
+        self.base_url = "https://ir.railcore.tech/v1"
         self.timeout = 10.0
 
     def is_configured(self) -> bool:
@@ -26,7 +26,8 @@ class RailCoreProvider(RailwayProvider):
 
     def _get_headers(self) -> Dict[str, str]:
         return {
-            "x-api-key": self.api_key,
+            "X-RailCore-Key": self.api_key,
+            "Authorization": f"Bearer {self.api_key}",
             "Accept": "application/json",
             "User-Agent": "RailPilotAI/1.0",
         }
@@ -37,7 +38,7 @@ class RailCoreProvider(RailwayProvider):
         start_time = time.time()
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
-                res = await client.get(f"{self.base_url}/health", headers=self._get_headers())
+                res = await client.get(f"{self.base_url}/trains/12952", headers=self._get_headers())
                 latency = (time.time() - start_time) * 1000
                 if res.status_code == 200:
                     self.record_metrics(latency, success=True)
@@ -77,7 +78,7 @@ class RailCoreProvider(RailwayProvider):
                 latency_ms=(time.time() - start_time) * 1000,
             )
 
-        url = f"{self.base_url}/trains/between"
+        url = f"{self.base_url}/routes/trains"
         params = {"from": from_station.upper(), "to": to_station.upper(), "date": travel_date}
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:

@@ -106,6 +106,11 @@ class GroqAiProvider(BaseProvider):
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 res = await client.post(self.endpoint, headers=self._get_headers(), json=payload)
+                if res.status_code == 404:
+                    # Model not available on this tier; fallback to accessible high-performance model
+                    payload["model"] = "qwen/qwen3.8-27b"
+                    res = await client.post(self.endpoint, headers=self._get_headers(), json=payload)
+
                 latency = (time.time() - start_time) * 1000
                 res.raise_for_status()
                 data = res.json()
@@ -117,7 +122,7 @@ class GroqAiProvider(BaseProvider):
                     data=parsed,
                     provider_name=self.name,
                     latency_ms=latency,
-                    attribution=f"Synthesized by Groq ({self.model})",
+                    attribution=f"Synthesized by Groq ({payload['model']})",
                 )
         except Exception as e:
             latency = (time.time() - start_time) * 1000

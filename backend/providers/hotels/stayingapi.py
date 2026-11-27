@@ -125,7 +125,7 @@ class StayingApiProvider(HotelsProvider):
 
         url = f"{self.base_url}/search"
         params = {
-            "destination": destination,
+            "location": destination,
             "checkIn": check_in,
             "checkOut": check_out,
             "guests": guests,
