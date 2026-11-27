@@ -198,11 +198,18 @@ export async function buildMultiModalPlans(
     resolveStation(toQuery),
   ]);
 
+  const staysPromise = Promise.race([
+    searchStays(destination.city || destination.station_name, "", ""),
+    new Promise<{ success: boolean; data: StayItem[]; provider: string }>((resolve) =>
+      setTimeout(() => resolve({ success: false, data: [], provider: "StayingAPI" }), 2200)
+    ),
+  ]);
+
   const [trainsRes, weatherOriginRes, weatherDestRes, staysRes, roadRoute] = await Promise.all([
     searchTrains(origin.station_code, destination.station_code, dateStr),
     getWeatherForecast(origin.city || origin.station_name, dateStr),
     getWeatherForecast(destination.city || destination.station_name, dateStr),
-    searchStays(destination.city || destination.station_name, "", ""),
+    staysPromise,
     getRealRoadRoute([origin.longitude, origin.latitude], [destination.longitude, destination.latitude]),
   ]);
 

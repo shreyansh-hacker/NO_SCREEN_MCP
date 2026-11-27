@@ -6,6 +6,7 @@ import {
   NavigationControl,
   Marker,
   LngLatBounds,
+  setWorkerUrl,
   type StyleSpecification,
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -41,24 +42,22 @@ interface MapViewport3DProps {
 const VOYAGER_MAP_STYLE: StyleSpecification = {
   version: 8,
   sources: {
-    "carto-voyager": {
+    "esri-street": {
       type: "raster",
       tiles: [
-        "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
-        "https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
-        "https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
       ],
       tileSize: 256,
-      attribution: "© OpenStreetMap contributors © CARTO",
+      attribution: "Tiles © Esri",
     },
   },
   layers: [
     {
-      id: "carto-voyager-layer",
+      id: "esri-street-layer",
       type: "raster",
-      source: "carto-voyager",
+      source: "esri-street",
       minzoom: 0,
-      maxzoom: 20,
+      maxzoom: 19,
     },
   ],
 };
@@ -66,23 +65,36 @@ const VOYAGER_MAP_STYLE: StyleSpecification = {
 const DARK_MAP_STYLE: StyleSpecification = {
   version: 8,
   sources: {
-    "carto-dark": {
+    "esri-dark-base": {
       type: "raster",
       tiles: [
-        "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
-        "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
       ],
       tileSize: 256,
-      attribution: "© OpenStreetMap contributors © CARTO",
+      attribution: "Tiles © Esri",
+    },
+    "esri-dark-ref": {
+      type: "raster",
+      tiles: [
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+      ],
+      tileSize: 256,
     },
   },
   layers: [
     {
-      id: "carto-dark-layer",
+      id: "esri-dark-base-layer",
       type: "raster",
-      source: "carto-dark",
+      source: "esri-dark-base",
       minzoom: 0,
-      maxzoom: 20,
+      maxzoom: 16,
+    },
+    {
+      id: "esri-dark-ref-layer",
+      type: "raster",
+      source: "esri-dark-ref",
+      minzoom: 0,
+      maxzoom: 16,
     },
   ],
 };
@@ -96,12 +108,12 @@ const SATELLITE_HYBRID_STYLE: StyleSpecification = {
         "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
       ],
       tileSize: 256,
-      attribution: "Esri World Imagery",
+      attribution: "Tiles © Esri",
     },
-    "carto-labels": {
+    "esri-labels": {
       type: "raster",
       tiles: [
-        "https://a.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}@2x.png",
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
       ],
       tileSize: 256,
     },
@@ -115,9 +127,9 @@ const SATELLITE_HYBRID_STYLE: StyleSpecification = {
       maxzoom: 19,
     },
     {
-      id: "carto-labels-layer",
+      id: "esri-labels-layer",
       type: "raster",
-      source: "carto-labels",
+      source: "esri-labels",
       minzoom: 0,
       maxzoom: 19,
     },
@@ -336,6 +348,13 @@ export default function MapViewport3D({
     if (!mapContainerRef.current) return;
     setMapLoaded(false);
 
+    // Point MapLibre Web Worker to static public asset (fixes Next.js 16 Turbopack MIME worker crash)
+    try {
+      setWorkerUrl("/maplibre-gl-worker.mjs");
+    } catch {
+      // Ignore if already initialized
+    }
+
     const style =
       mapStyleMode === "map"
         ? VOYAGER_MAP_STYLE
@@ -385,24 +404,28 @@ export default function MapViewport3D({
   // Render Multi-Plan Routes, Markers, Stations & Hotels
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapLoaded) return;
+    if (!map || !mapLoaded || !map.isStyleLoaded()) return;
 
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
 
-    const oldLayers = [
-      "ghost-routes-line",
-      "active-route-casing",
-      "active-route-core",
-      "active-split-leg2-casing",
-      "active-split-leg2",
-    ];
-    for (const lid of oldLayers) {
-      if (map.getLayer(lid)) map.removeLayer(lid);
-    }
-    const oldSources = ["ghost-routes-src", "active-route-src", "active-split-leg2-src"];
-    for (const sid of oldSources) {
-      if (map.getSource(sid)) map.removeSource(sid);
+    try {
+      const oldLayers = [
+        "ghost-routes-line",
+        "active-route-casing",
+        "active-route-core",
+        "active-split-leg2-casing",
+        "active-split-leg2",
+      ];
+      for (const lid of oldLayers) {
+        if (map.getLayer(lid)) map.removeLayer(lid);
+      }
+      const oldSources = ["ghost-routes-src", "active-route-src", "active-split-leg2-src"];
+      for (const sid of oldSources) {
+        if (map.getSource(sid)) map.removeSource(sid);
+      }
+    } catch {
+      return;
     }
 
     if (!activePlan) return;
