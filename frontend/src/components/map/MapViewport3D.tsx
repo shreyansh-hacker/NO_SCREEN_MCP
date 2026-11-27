@@ -38,8 +38,54 @@ interface MapViewport3DProps {
   onRequestHotelsNear?: (city: string) => void;
 }
 
-const VOYAGER_MAP_STYLE = "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json";
-const DARK_MAP_STYLE = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+const VOYAGER_MAP_STYLE: StyleSpecification = {
+  version: 8,
+  sources: {
+    "carto-voyager": {
+      type: "raster",
+      tiles: [
+        "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+        "https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+        "https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+      ],
+      tileSize: 256,
+      attribution: "© OpenStreetMap contributors © CARTO",
+    },
+  },
+  layers: [
+    {
+      id: "carto-voyager-layer",
+      type: "raster",
+      source: "carto-voyager",
+      minzoom: 0,
+      maxzoom: 20,
+    },
+  ],
+};
+
+const DARK_MAP_STYLE: StyleSpecification = {
+  version: 8,
+  sources: {
+    "carto-dark": {
+      type: "raster",
+      tiles: [
+        "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+        "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+      ],
+      tileSize: 256,
+      attribution: "© OpenStreetMap contributors © CARTO",
+    },
+  },
+  layers: [
+    {
+      id: "carto-dark-layer",
+      type: "raster",
+      source: "carto-dark",
+      minzoom: 0,
+      maxzoom: 20,
+    },
+  ],
+};
 
 const SATELLITE_HYBRID_STYLE: StyleSpecification = {
   version: 8,
@@ -309,33 +355,11 @@ export default function MapViewport3D({
 
     map.addControl(new NavigationControl({ visualizePitch: true }), "top-left");
 
+    map.on("style.load", () => {
+      setMapLoaded(true);
+    });
+
     map.on("load", () => {
-      // Optional 3D building extrusions if Carto vector buildings layer exists
-      try {
-        const layers = map.getStyle().layers || [];
-        const hasBuilding = layers.some((l: any) => l.id === "building" || l["source-layer"] === "building");
-        if (hasBuilding && map.getSource("carto") && !map.getLayer("railpilot-3d-buildings")) {
-          const labelLayer = layers.find((l: any) => l.type === "symbol" && (l.layout as any)?.["text-field"]);
-          map.addLayer(
-            {
-              id: "railpilot-3d-buildings",
-              source: "carto",
-              "source-layer": "building",
-              type: "fill-extrusion",
-              minzoom: 13,
-              paint: {
-                "fill-extrusion-color": mapStyleMode === "dark" ? "#334155" : "#CBD5E1",
-                "fill-extrusion-height": ["coalesce", ["get", "render_height"], 14],
-                "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
-                "fill-extrusion-opacity": 0.75,
-              },
-            },
-            labelLayer?.id
-          );
-        }
-      } catch {
-        // Safe ignore
-      }
       setMapLoaded(true);
     });
 
