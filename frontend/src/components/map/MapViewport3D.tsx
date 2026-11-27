@@ -404,7 +404,7 @@ export default function MapViewport3D({
   // Render Multi-Plan Routes, Markers, Stations & Hotels
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapLoaded || !map.isStyleLoaded()) return;
+    if (!map || !mapLoaded) return;
 
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
