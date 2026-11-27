@@ -371,9 +371,13 @@ export async function resolveStation(query: string): Promise<StationCandidate> {
   return candidates[0] || KNOWN_STATIONS.NDLS;
 }
 
-async function fetchRailCoreTrains(fromCode: string, toCode: string, dateStr: string): Promise<TrainService[]> {
+async function fetchRailCoreTrains(
+  fromCode: string,
+  toCode: string,
+  dateStr: string
+): Promise<{ trains: TrainService[]; status: number; detail?: string }> {
   const apiKey = (process.env.RAILCORE_API_KEY || "").trim();
-  if (!apiKey) return [];
+  if (!apiKey) return { trains: [], status: 0, detail: "Missing RAILCORE_API_KEY" };
 
   const url = `https://ir.railcore.tech/v1/routes/trains?from=${encodeURIComponent(fromCode)}&to=${encodeURIComponent(
     toCode
@@ -385,12 +389,13 @@ async function fetchRailCoreTrains(fromCode: string, toCode: string, dateStr: st
   });
 
   if (!res.ok) {
-    console.warn(`RailCore routes/trains HTTP ${res.status} for ${fromCode}->${toCode} on ${dateStr}`);
-    return [];
+    const errText = await res.text().catch(() => "");
+    console.warn(`RailCore routes/trains HTTP ${res.status} for ${fromCode}->${toCode} on ${dateStr}: ${errText.slice(0, 150)}`);
+    return { trains: [], status: res.status, detail: errText.slice(0, 150) };
   }
   const payload = await res.json();
   const rawTrains = payload?.data?.trains || [];
-  return rawTrains.slice(0, 8).map((t: any) => {
+  const trains = rawTrains.slice(0, 8).map((t: any) => {
     const durMin = Number(t.duration_minutes || 0);
     const durStr =
       t.duration || (durMin > 0 ? `${Math.floor(durMin / 60)}h ${durMin % 60}m` : "Express");
@@ -411,6 +416,7 @@ async function fetchRailCoreTrains(fromCode: string, toCode: string, dateStr: st
       journey_date: dateStr,
     };
   });
+  return { trains, status: res.status };
 }
 
 export async function searchTrains(
@@ -422,21 +428,27 @@ export async function searchTrains(
   const toCode = resolveStationCode(toStation);
   const todayStr = new Date().toISOString().split("T")[0];
   const dateStr = travelDate || todayStr;
+  let lastDiag = "";
 
   try {
-    let trains = await fetchRailCoreTrains(fromCode, toCode, dateStr);
+    let r1 = await fetchRailCoreTrains(fromCode, toCode, dateStr);
+    let trains = r1.trains;
+    lastDiag = `HTTP ${r1.status} ${r1.detail || ""}`.trim();
 
     // If today has 0 remaining trains (e.g., late evening), check tomorrow's schedule on RailCore
     if (trains.length === 0 && dateStr === todayStr) {
       const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
-      trains = await fetchRailCoreTrains(fromCode, toCode, tomorrow);
+      const r2 = await fetchRailCoreTrains(fromCode, toCode, tomorrow);
+      trains = r2.trains;
+      lastDiag = `HTTP ${r2.status} ${r2.detail || ""}`.trim();
     }
 
     if (trains.length > 0) {
       return { success: true, data: trains, provider: "RailCore (Live)" };
     }
   } catch (e: any) {
-    console.warn("RailCore search error:", e?.message);
+    lastDiag = e?.message || "fetch exception";
+    console.warn("RailCore search error:", lastDiag);
   }
 
   // Secondary Provider: Qrail
@@ -477,7 +489,7 @@ export async function searchTrains(
     success: false,
     data: [],
     provider: "RailCore (Live)",
-    error: `No direct trains found between ${fromCode} and ${toCode} on ${dateStr}.`,
+    error: `No direct trains found between ${fromCode} and ${toCode} on ${dateStr} (${lastDiag}).`,
   };
 }
 
