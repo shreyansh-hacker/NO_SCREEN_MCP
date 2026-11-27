@@ -227,6 +227,43 @@ class RailCoreProvider(RailwayProvider):
                 error=f"RailCore live status error: {str(e)}",
             )
 
+    async def search_stations(self, query: str) -> NormalizedEnvelope:
+        """Search stations and return exact GPS coordinates via RailCore."""
+        start_time = time.time()
+        if not self.is_configured():
+            return NormalizedEnvelope(
+                success=False,
+                data=[],
+                provider_name=self.name,
+                error="RAILCORE_API_KEY is not configured.",
+                latency_ms=(time.time() - start_time) * 1000,
+            )
+        url = f"{self.base_url}/stations/search"
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                res = await client.get(url, params={"q": query}, headers=self._get_headers())
+                latency = (time.time() - start_time) * 1000
+                res.raise_for_status()
+                payload = res.json()
+                self.record_metrics(latency, success=True)
+                return NormalizedEnvelope(
+                    success=True,
+                    data=payload.get("data", {}).get("results", []),
+                    provider_name=self.name,
+                    latency_ms=latency,
+                    attribution="Station geocoding provided by RailCore.tech",
+                )
+        except Exception as e:
+            latency = (time.time() - start_time) * 1000
+            self.record_metrics(latency, success=False, error_msg=str(e))
+            return NormalizedEnvelope(
+                success=False,
+                data=[],
+                provider_name=self.name,
+                latency_ms=latency,
+                error=f"RailCore station search failed: {str(e)}",
+            )
+
     async def find_split_routes(
         self, from_station: str, to_station: str, travel_date: str
     ) -> NormalizedEnvelope:

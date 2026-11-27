@@ -67,6 +67,16 @@ async def find_split_routes(from_station: str, to_station: str, travel_date: str
     return res.to_dict()
 
 
+@mcp_server.tool(
+    name="resolve_stations",
+    description="Resolve fuzzy city or station queries (e.g., 'Kishangarh', 'Ajmer') into official station codes and GPS coordinates.",
+)
+async def resolve_stations(query: str) -> Dict[str, Any]:
+    """Search railway stations with coordinates."""
+    res = await provider_registry.railcore.search_stations(query)
+    return res.to_dict()
+
+
 # ==============================================================================
 # HOTEL & ACCOMMODATION TOOLS
 # ==============================================================================

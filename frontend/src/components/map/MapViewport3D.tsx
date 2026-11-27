@@ -1,0 +1,848 @@
+"use client";
+
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Map as MapLibreMap,
+  NavigationControl,
+  Marker,
+  LngLatBounds,
+} from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import * as turf from "@turf/turf";
+import {
+  Building2,
+  Compass,
+  Eye,
+  Layers,
+  MapPin,
+  Pause,
+  Play,
+  Radio,
+  RefreshCw,
+  RotateCcw,
+  Train,
+  Bus,
+  Wind,
+  X,
+  ExternalLink,
+} from "lucide-react";
+import type { JourneyPlan, GeoStayPin } from "@/lib/providers/planner";
+import type { TrainStopTelemetry, TrainLiveTelemetry } from "@/lib/providers/railway";
+
+interface MapViewport3DProps {
+  plans: JourneyPlan[];
+  activePlanId: string;
+  onSelectPlan: (planId: string) => void;
+  standaloneTelemetry?: TrainLiveTelemetry | null;
+  onRequestHotelsNear?: (city: string) => void;
+}
+
+const LIGHT_STYLE = "https://tiles.openfreemap.org/styles/liberty";
+const DARK_STYLE = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+
+export default function MapViewport3D({
+  plans,
+  activePlanId,
+  onSelectPlan,
+  standaloneTelemetry,
+  onRequestHotelsNear,
+}: MapViewport3DProps) {
+  const mapContainerRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<MapLibreMap | null>(null);
+  const markersRef = useRef<Marker[]>([]);
+  const vehicleMarkerRef = useRef<Marker | null>(null);
+
+  const [mapLoaded, setMapLoaded] = useState(false);
+  const [mapTheme, setMapTheme] = useState<"light" | "dark">("light");
+  const [pitch3D, setPitch3D] = useState(true);
+  const [chaseCam, setChaseCam] = useState(false);
+  const [showHotels, setShowHotels] = useState(true);
+
+  // Playback vs Live GPS mode
+  const [trackingMode, setTrackingMode] = useState<"live" | "playback">("live");
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<1 | 10 | 60>(10);
+  const [progress, setProgress] = useState<number>(0); // 0 to 100
+  const [selectedStop, setSelectedStop] = useState<TrainStopTelemetry | null>(null);
+  const [selectedHotel, setSelectedHotel] = useState<GeoStayPin | null>(null);
+  const [liveRefreshAt, setLiveRefreshAt] = useState<string>("");
+  const [polledTelemetry, setPolledTelemetry] = useState<TrainLiveTelemetry | null>(null);
+
+  const activePlan = useMemo(
+    () => plans.find((p) => p.plan_id === activePlanId) || plans[0] || null,
+    [plans, activePlanId]
+  );
+
+  // Merge all leg coordinates into a single continuous path for smooth Turf interpolation
+  const fullRouteCoords = useMemo<Array<[number, number]>>(() => {
+    if (!activePlan) return [];
+    const pts: Array<[number, number]> = [];
+    for (const leg of activePlan.legs) {
+      for (const c of leg.coordinates) {
+        const last = pts[pts.length - 1];
+        if (!last || last[0] !== c[0] || last[1] !== c[1]) {
+          pts.push(c);
+        }
+      }
+    }
+    return pts;
+  }, [activePlan]);
+
+  // All stops across legs for active plan
+  const activeStops = useMemo<TrainStopTelemetry[]>(() => {
+    if (!activePlan) return [];
+    const all: TrainStopTelemetry[] = [];
+    for (const leg of activePlan.legs) {
+      for (const s of leg.stops) {
+        if (!all.some((existing) => existing.station_code === s.station_code)) {
+          all.push(s);
+        }
+      }
+    }
+    return all;
+  }, [activePlan]);
+
+  // Active live telemetry (polled or plan-embedded or standalone)
+  const effectiveTelemetry = useMemo(() => {
+    if (polledTelemetry) return polledTelemetry;
+    const legTel = activePlan?.legs.find((l) => l.live_telemetry)?.live_telemetry;
+    return legTel || standaloneTelemetry || null;
+  }, [polledTelemetry, activePlan, standaloneTelemetry]);
+
+  // Reset polled telemetry & progress when switching active plan
+  useEffect(() => {
+    setPolledTelemetry(null);
+    setSelectedStop(null);
+    setSelectedHotel(null);
+    if (effectiveTelemetry && effectiveTelemetry.status === "RUNNING") {
+      setTrackingMode("live");
+      setProgress(effectiveTelemetry.progress_percent || 0);
+      setIsPlaying(false);
+    } else if (effectiveTelemetry && effectiveTelemetry.status === "COMPLETED") {
+      setTrackingMode("live");
+      setProgress(100);
+      setIsPlaying(false);
+    } else {
+      setProgress(0);
+      setIsPlaying(false);
+    }
+  }, [activePlanId]);
+
+  // Live 30s polling when in Live Mode on a Rail plan
+  useEffect(() => {
+    if (trackingMode !== "live" || !activePlan) return;
+    const railLeg = activePlan.legs.find((l) => l.mode === "RAIL" && !l.is_demo);
+    if (!railLeg) return;
+
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/trains/live-track?train=${encodeURIComponent(railLeg.operator_or_number)}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.telemetry) {
+            setPolledTelemetry(data.telemetry);
+            setLiveRefreshAt(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+            if (data.telemetry.status === "RUNNING") {
+              setProgress(data.telemetry.progress_percent || 0);
+            }
+          }
+        }
+      } catch {
+        // Silent retry next interval
+      }
+    };
+
+    const timer = setInterval(poll, 30000);
+    return () => clearInterval(timer);
+  }, [trackingMode, activePlan]);
+
+  // Playback animation loop
+  useEffect(() => {
+    if (!isPlaying || trackingMode !== "playback" || fullRouteCoords.length < 2) return;
+    let rafId: number;
+    let lastTime = performance.now();
+
+    const step = (now: number) => {
+      const dt = (now - lastTime) / 1000;
+      lastTime = now;
+      setProgress((prev) => {
+        const increment = dt * (playbackSpeed * 0.45);
+        const next = prev + increment;
+        return next >= 100 ? 0 : next;
+      });
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, trackingMode, playbackSpeed, fullRouteCoords.length]);
+
+  // Compute current vehicle position [lon, lat] & bearing
+  const vehicleState = useMemo(() => {
+    if (
+      trackingMode === "live" &&
+      effectiveTelemetry &&
+      effectiveTelemetry.status === "RUNNING" &&
+      effectiveTelemetry.latitude &&
+      effectiveTelemetry.longitude
+    ) {
+      return {
+        coords: [effectiveTelemetry.longitude, effectiveTelemetry.latitude] as [number, number],
+        bearing: 0,
+        statusLabel: `LIVE · ${effectiveTelemetry.current_station_name} (${effectiveTelemetry.speed_kmph} km/h)`,
+      };
+    }
+
+    if (fullRouteCoords.length >= 2) {
+      try {
+        const line = turf.lineString(fullRouteCoords);
+        const totalKm = turf.length(line, { units: "kilometers" });
+        const targetKm = Math.max(0, Math.min(totalKm, (progress / 100) * totalKm));
+        const pt = turf.along(line, targetKm, { units: "kilometers" });
+        const aheadPt = turf.along(line, Math.min(totalKm, targetKm + 1), { units: "kilometers" });
+        const bearing = turf.bearing(pt, aheadPt);
+        const coords = pt.geometry.coordinates as [number, number];
+
+        // Find nearest passed / upcoming stop
+        let passedStop = activeStops[0];
+        let nextStop = activeStops[activeStops.length - 1];
+        if (activeStops.length >= 2) {
+          const idx = Math.min(
+            activeStops.length - 1,
+            Math.floor((progress / 100) * (activeStops.length - 1))
+          );
+          passedStop = activeStops[idx];
+          nextStop = activeStops[Math.min(activeStops.length - 1, idx + 1)];
+        }
+
+        const label =
+          progress >= 99
+            ? `Arrived at ${activePlan?.destination.station_name || "Destination"}`
+            : passedStop && nextStop && passedStop.station_code !== nextStop.station_code
+            ? `Departed ${passedStop.station_name} (${passedStop.station_code}) → Next: ${nextStop.station_name}`
+            : `Ready at ${activePlan?.origin.station_name || "Origin"}`;
+
+        return { coords, bearing, statusLabel: label };
+      } catch {
+        return {
+          coords: fullRouteCoords[0],
+          bearing: 0,
+          statusLabel: activePlan?.live_status_text || "Route Ready",
+        };
+      }
+    }
+
+    return {
+      coords: [75.7878, 26.9196] as [number, number],
+      bearing: 0,
+      statusLabel: "Select a route to visualize in 3D",
+    };
+  }, [trackingMode, effectiveTelemetry, fullRouteCoords, progress, activeStops, activePlan]);
+
+  // Initialize MapLibre GL Instance
+  useEffect(() => {
+    if (!mapContainerRef.current) return;
+
+    const map = new MapLibreMap({
+      container: mapContainerRef.current,
+      style: mapTheme === "light" ? LIGHT_STYLE : DARK_STYLE,
+      center: [75.7878, 26.9196], // Rajasthan / Central corridor default
+      zoom: 6.2,
+      pitch: 52,
+      bearing: -12,
+      maxPitch: 75,
+    });
+
+    map.addControl(new NavigationControl({ visualizePitch: true }), "top-left");
+
+    map.on("style.load", () => {
+      try {
+        if (!map.getSource("terrain-dem")) {
+          map.addSource("terrain-dem", {
+            type: "raster-dem",
+            url: "https://demotiles.maplibre.org/terrain-tiles/tiles.json",
+            tileSize: 512,
+            maxzoom: 14,
+          });
+          map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 });
+        }
+      } catch {
+        // Ignore if terrain tiles fail to load
+      }
+
+      // Add 3D Building Extrusion if openmaptiles source exists (Liberty style)
+      try {
+        if (map.getSource("openmaptiles") && !map.getLayer("railpilot-3d-buildings")) {
+          const layers = map.getStyle().layers || [];
+          const labelLayer = layers.find((l: any) => l.type === "symbol" && (l.layout as any)?.["text-field"]);
+          map.addLayer(
+            {
+              id: "railpilot-3d-buildings",
+              source: "openmaptiles",
+              "source-layer": "building",
+              type: "fill-extrusion",
+              minzoom: 12.5,
+              paint: {
+                "fill-extrusion-color": mapTheme === "light" ? "#CBD5E1" : "#334155",
+                "fill-extrusion-height": ["coalesce", ["get", "render_height"], ["get", "height"], 15],
+                "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], ["get", "min_height"], 0],
+                "fill-extrusion-opacity": 0.78,
+              },
+            },
+            labelLayer?.id
+          );
+        }
+      } catch {
+        // Non-fatal if source-layer unavailable
+      }
+
+      setMapLoaded(true);
+    });
+
+    mapRef.current = map;
+    return () => {
+      setMapLoaded(false);
+      map.remove();
+      mapRef.current = null;
+    };
+  }, [mapTheme]);
+
+  // Toggle 3D Pitch smoothly
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded) return;
+    map.easeTo({
+      pitch: pitch3D ? 55 : 0,
+      bearing: pitch3D ? -12 : 0,
+      duration: 600,
+    });
+  }, [pitch3D, mapLoaded]);
+
+  // Render Multi-Plan Routes, Markers, Stations & Hotels whenever plans/activePlan/mapLoaded change
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded) return;
+
+    // Clear old markers
+    markersRef.current.forEach((m) => m.remove());
+    markersRef.current = [];
+
+    // Remove previous route layers & sources
+    const oldLayers = ["ghost-routes-line", "active-route-glow", "active-route-core", "active-split-leg2"];
+    for (const lid of oldLayers) {
+      if (map.getLayer(lid)) map.removeLayer(lid);
+    }
+    const oldSources = ["ghost-routes-src", "active-route-src", "active-split-leg2-src"];
+    for (const sid of oldSources) {
+      if (map.getSource(sid)) map.removeSource(sid);
+    }
+
+    if (!activePlan) return;
+
+    // 1. Ghost Alternative Routes
+    const ghostFeatures: GeoJSON.Feature[] = [];
+    for (const plan of plans) {
+      if (plan.plan_id === activePlan.plan_id) continue;
+      for (const leg of plan.legs) {
+        if (leg.coordinates.length >= 2) {
+          ghostFeatures.push({
+            type: "Feature",
+            properties: { plan_id: plan.plan_id, mode: plan.mode },
+            geometry: { type: "LineString", coordinates: leg.coordinates },
+          });
+        }
+      }
+    }
+
+    map.addSource("ghost-routes-src", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: ghostFeatures },
+    });
+    map.addLayer({
+      id: "ghost-routes-line",
+      type: "line",
+      source: "ghost-routes-src",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: {
+        "line-color": mapTheme === "light" ? "#94A3B8" : "#475569",
+        "line-width": 3,
+        "line-dasharray": [2, 2],
+        "line-opacity": 0.6,
+      },
+    });
+
+    // Click ghost route on map to switch plans!
+    map.on("click", "ghost-routes-line", (e: any) => {
+      const pid = e.features?.[0]?.properties?.plan_id;
+      if (pid) onSelectPlan(pid);
+    });
+
+    // 2. Active Glowing Route (Leg 1 + optional Leg 2 for Split Rail)
+    const leg1Coords = activePlan.legs[0]?.coordinates || [];
+    const primaryColor = activePlan.mode === "BUS" ? "#13856D" : "#245CC5";
+
+    if (leg1Coords.length >= 2) {
+      map.addSource("active-route-src", {
+        type: "geojson",
+        data: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: {},
+              geometry: { type: "LineString", coordinates: leg1Coords },
+            },
+          ],
+        },
+      });
+
+      map.addLayer({
+        id: "active-route-glow",
+        type: "line",
+        source: "active-route-src",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: {
+          "line-color": primaryColor,
+          "line-width": 11,
+          "line-opacity": 0.22,
+          "line-blur": 4,
+        },
+      });
+
+      map.addLayer({
+        id: "active-route-core",
+        type: "line",
+        source: "active-route-src",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: {
+          "line-color": primaryColor,
+          "line-width": 4.5,
+          "line-opacity": 0.95,
+          ...(activePlan.mode === "BUS" ? { "line-dasharray": [1.5, 1] } : {}),
+        },
+      });
+    }
+
+    if (activePlan.legs[1]?.coordinates && activePlan.legs[1].coordinates.length >= 2) {
+      map.addSource("active-split-leg2-src", {
+        type: "geojson",
+        data: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: {},
+              geometry: { type: "LineString", coordinates: activePlan.legs[1].coordinates },
+            },
+          ],
+        },
+      });
+      map.addLayer({
+        id: "active-split-leg2",
+        type: "line",
+        source: "active-split-leg2-src",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: {
+          "line-color": "#13856D",
+          "line-width": 4.5,
+          "line-opacity": 0.95,
+        },
+      });
+    }
+
+    // 3. Station Milestone Markers
+    activeStops.forEach((stop, idx) => {
+      const isOrigin = idx === 0;
+      const isDest = idx === activeStops.length - 1;
+      const isHub = activePlan.hub?.station_code === stop.station_code;
+
+      const el = document.createElement("div");
+      el.className = "cursor-pointer group relative flex flex-col items-center";
+
+      if (isOrigin || isDest || isHub) {
+        const bg = isOrigin ? "#13856D" : isHub ? "#D97706" : "#245CC5";
+        el.innerHTML = `
+          <div style="background:${bg};" class="px-2 py-0.5 rounded-full text-white text-[10px] font-bold shadow-md border-2 border-white flex items-center space-x-1 whitespace-nowrap transform group-hover:scale-110 transition-transform">
+            <span>${stop.station_code}</span>
+            ${isHub ? '<span style="font-size:9px;opacity:0.9;">(HUB)</span>' : ""}
+          </div>
+          <div style="background:${bg};" class="w-2.5 h-2.5 rounded-full border-2 border-white shadow -mt-0.5"></div>
+        `;
+      } else {
+        const dotColor = stop.travelled ? "#16835D" : "#FFFFFF";
+        const borderColor = stop.travelled ? "#FFFFFF" : "#245CC5";
+        el.innerHTML = `
+          <div style="background:${dotColor};border-color:${borderColor};" class="w-3 h-3 rounded-full border-2 shadow-sm group-hover:scale-125 transition-transform"></div>
+          <span class="hidden group-hover:block mt-0.5 px-1.5 py-0.5 rounded bg-white/95 text-[#14233B] text-[9px] font-semibold shadow border border-[#E2E8F0] whitespace-nowrap">
+            ${stop.station_name}
+          </span>
+        `;
+      }
+
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setSelectedStop(stop);
+        setSelectedHotel(null);
+      });
+
+      const marker = new Marker({ element: el, anchor: "bottom" })
+        .setLngLat([stop.longitude, stop.latitude])
+        .addTo(map);
+      markersRef.current.push(marker);
+    });
+
+    // 4. Nearby Hotel Pins (StayingAPI)
+    if (showHotels && activePlan.nearby_hotels) {
+      activePlan.nearby_hotels.forEach((hotel) => {
+        const el = document.createElement("div");
+        el.className = "cursor-pointer group";
+        el.innerHTML = `
+          <div class="px-1.5 py-0.5 rounded-md bg-white text-[#14233B] border border-[#245CC5]/40 shadow-md text-[10px] font-bold flex items-center space-x-1 hover:bg-[#245CC5] hover:text-white transition-colors">
+            <span>$${hotel.price_per_night}</span>
+            <span class="text-[#B7791F]">★${hotel.rating}</span>
+          </div>
+        `;
+        el.addEventListener("click", (e) => {
+          e.stopPropagation();
+          setSelectedHotel(hotel);
+          setSelectedStop(null);
+        });
+        const marker = new Marker({ element: el })
+          .setLngLat([hotel.longitude, hotel.latitude])
+          .addTo(map);
+        markersRef.current.push(marker);
+      });
+    }
+
+    // 5. Fit Camera Bounds to Active Plan
+    if (fullRouteCoords.length >= 2) {
+      const bounds = new LngLatBounds();
+      fullRouteCoords.forEach((c) => bounds.extend(c));
+      map.fitBounds(bounds, {
+        padding: { top: 80, bottom: 130, left: 60, right: 60 },
+        pitch: pitch3D ? 55 : 0,
+        duration: 900,
+        maxZoom: 12,
+      });
+    }
+  }, [plans, activePlan, activeStops, fullRouteCoords, mapLoaded, mapTheme, showHotels]);
+
+  // Update Animated Moving Vehicle Marker (Train / Bus)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded || !activePlan) return;
+
+    if (!vehicleMarkerRef.current) {
+      const el = document.createElement("div");
+      el.className = "relative flex items-center justify-center";
+      el.innerHTML = `
+        <div class="absolute w-9 h-9 rounded-full bg-[#245CC5]/25 animate-ping"></div>
+        <div class="relative w-7 h-7 rounded-full bg-[#245CC5] border-2 border-white shadow-lg flex items-center justify-center text-white text-xs font-bold">
+          ${activePlan.mode === "BUS" ? "🚌" : "🚄"}
+        </div>
+      `;
+      vehicleMarkerRef.current = new Marker({ element: el })
+        .setLngLat(vehicleState.coords)
+        .addTo(map);
+    } else {
+      vehicleMarkerRef.current.setLngLat(vehicleState.coords);
+      const inner = vehicleMarkerRef.current.getElement().querySelectorAll("div")[1];
+      if (inner) {
+        inner.textContent = activePlan.mode === "BUS" ? "🚌" : "🚄";
+        inner.style.backgroundColor = activePlan.mode === "BUS" ? "#13856D" : "#245CC5";
+      }
+    }
+
+    if (chaseCam && (isPlaying || effectiveTelemetry?.status === "RUNNING")) {
+      map.easeTo({
+        center: vehicleState.coords,
+        zoom: 10.5,
+        pitch: 62,
+        bearing: vehicleState.bearing || -10,
+        duration: 250,
+      });
+    }
+  }, [vehicleState, mapLoaded, activePlan, chaseCam, isPlaying, effectiveTelemetry]);
+
+  const handleResetView = () => {
+    const map = mapRef.current;
+    if (!map || fullRouteCoords.length < 2) return;
+    setChaseCam(false);
+    const bounds = new LngLatBounds();
+    fullRouteCoords.forEach((c) => bounds.extend(c));
+    map.fitBounds(bounds, {
+      padding: { top: 80, bottom: 130, left: 60, right: 60 },
+      pitch: pitch3D ? 55 : 0,
+      bearing: -12,
+      duration: 800,
+      maxZoom: 12,
+    });
+  };
+
+  return (
+    <div className="relative w-full h-full min-h-[460px] rounded-2xl overflow-hidden border border-[#E2E8F0] bg-[#E2E8F0] shadow-sm">
+      {/* Map Canvas */}
+      <div ref={mapContainerRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Top-Right Floating Controls + Weather */}
+      <div className="absolute top-3 right-3 z-20 flex flex-col items-end space-y-2">
+        {/* Weather Pill */}
+        {activePlan?.weather_destination && (
+          <div className="bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl px-3 py-2 shadow-md flex items-center space-x-2.5 text-xs">
+            <Wind className="h-4 w-4 text-[#13856D]" />
+            <div>
+              <div className="font-bold text-[#14233B]">
+                {activePlan.weather_destination.destination}: {activePlan.weather_destination.current.temperature_c}°C
+              </div>
+              <div className="text-[10px] text-[#64748B]">
+                {activePlan.weather_destination.current.condition} · Wind {activePlan.weather_destination.current.wind_speed_kmh} km/h
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Map Controls */}
+        <div className="bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl p-1.5 shadow-md flex items-center space-x-1">
+          <button
+            onClick={() => setPitch3D((p) => !p)}
+            title="Toggle 3D Tilt & Terrain"
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors ${
+              pitch3D ? "bg-[#245CC5] text-white" : "text-[#64748B] hover:bg-[#F4F7FC]"
+            }`}
+          >
+            <Building2 className="h-3.5 w-3.5" />
+            <span>3D</span>
+          </button>
+
+          <button
+            onClick={() => setChaseCam((c) => !c)}
+            title="Follow Vehicle Chase Camera"
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors ${
+              chaseCam ? "bg-[#13856D] text-white" : "text-[#64748B] hover:bg-[#F4F7FC]"
+            }`}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            <span>Follow</span>
+          </button>
+
+          <button
+            onClick={() => setShowHotels((s) => !s)}
+            title="Toggle StayingAPI Hotel Pins"
+            className={`px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center space-x-1 transition-colors ${
+              showHotels ? "bg-[#245CC5]/10 text-[#245CC5]" : "text-[#64748B] hover:bg-[#F4F7FC]"
+            }`}
+          >
+            <MapPin className="h-3.5 w-3.5" />
+            <span>Stays</span>
+          </button>
+
+          <button
+            onClick={() => setMapTheme((t) => (t === "light" ? "dark" : "light"))}
+            title="Switch Map Style"
+            className="px-2 py-1 rounded-lg text-[11px] font-semibold text-[#64748B] hover:bg-[#F4F7FC] flex items-center space-x-1"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span>{mapTheme === "light" ? "Dark" : "Light"}</span>
+          </button>
+
+          <button
+            onClick={handleResetView}
+            title="Reset Camera to Full Route"
+            className="p-1.5 rounded-lg text-[#64748B] hover:bg-[#F4F7FC] hover:text-[#245CC5]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Clicked Station / Hotel Inspector Card */}
+      {(selectedStop || selectedHotel) && (
+        <div className="absolute top-16 left-3 z-20 w-72 bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl p-3.5 shadow-lg text-xs space-y-2">
+          <div className="flex items-start justify-between">
+            <div>
+              {selectedStop ? (
+                <>
+                  <div className="flex items-center space-x-1.5">
+                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#245CC5]/10 text-[#245CC5]">
+                      {selectedStop.station_code}
+                    </span>
+                    <span className="font-bold text-[#14233B]">{selectedStop.station_name}</span>
+                  </div>
+                  <div className="text-[11px] text-[#64748B] mt-1">
+                    {selectedStop.travelled ? "✓ Departed / Travelled" : "Upcoming Stop"} · Dist: {selectedStop.distance_km} km
+                  </div>
+                </>
+              ) : selectedHotel ? (
+                <>
+                  <div className="font-bold text-[#14233B] line-clamp-1">{selectedHotel.name}</div>
+                  <div className="text-[11px] text-[#64748B] mt-0.5">
+                    {selectedHotel.source_platform} · ★ {selectedHotel.rating} ({selectedHotel.review_count})
+                  </div>
+                </>
+              ) : null}
+            </div>
+            <button
+              onClick={() => {
+                setSelectedStop(null);
+                setSelectedHotel(null);
+              }}
+              className="text-[#64748B] hover:text-[#14233B]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {selectedStop && (
+            <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[#E2E8F0] text-[11px]">
+              <div>
+                <span className="text-[#64748B] block">Scheduled / ETD</span>
+                <strong className="text-[#14233B] font-mono">
+                  {selectedStop.scheduled_departure || selectedStop.scheduled_arrival || "—"}
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Platform / Halt</span>
+                <strong className="text-[#14233B]">
+                  {selectedStop.platform_number ? `PF ${selectedStop.platform_number}` : "TBD"} ({selectedStop.halt_minutes}m)
+                </strong>
+              </div>
+              {onRequestHotelsNear && (
+                <button
+                  onClick={() => {
+                    onRequestHotelsNear(selectedStop.station_name);
+                    setSelectedStop(null);
+                  }}
+                  className="col-span-2 mt-1 w-full py-1.5 rounded-lg bg-[#F4F7FC] hover:bg-[#245CC5] text-[#245CC5] hover:text-white font-semibold border border-[#245CC5]/20 transition-colors"
+                >
+                  Find Hotels Near {selectedStop.station_code}
+                </button>
+              )}
+            </div>
+          )}
+
+          {selectedHotel && (
+            <div className="pt-1.5 border-t border-[#E2E8F0] flex items-center justify-between">
+              <span className="font-bold text-sm text-[#14233B]">
+                ${selectedHotel.price_per_night} <span className="text-[10px] font-normal text-[#64748B]">/ night</span>
+              </span>
+              <a
+                href={selectedHotel.external_booking_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 rounded-lg bg-[#245CC5] text-white font-semibold flex items-center space-x-1"
+              >
+                <span>Open {selectedHotel.source_platform}</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Bottom Floating Live Telemetry & Time-Machine Scrubber HUD */}
+      {activePlan && (
+        <div className="absolute bottom-3 left-3 right-3 z-20 bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl p-3 shadow-lg space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Active Mode & Live Status */}
+            <div className="flex items-center space-x-2 min-w-0">
+              <div
+                className={`h-7 w-7 rounded-lg flex items-center justify-center shrink-0 text-white ${
+                  activePlan.mode === "BUS" ? "bg-[#13856D]" : "bg-[#245CC5]"
+                }`}
+              >
+                {activePlan.mode === "BUS" ? <Bus className="h-4 w-4" /> : <Train className="h-4 w-4" />}
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center space-x-1.5">
+                  <span className="font-bold text-xs text-[#14233B] truncate">{activePlan.label}</span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded text-[9px] font-bold shrink-0 ${
+                      activePlan.is_demo
+                        ? "bg-[#B7791F]/15 text-[#B7791F]"
+                        : "bg-[#16835D]/15 text-[#16835D]"
+                    }`}
+                  >
+                    {activePlan.badge}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#64748B] truncate">
+                  {vehicleState.statusLabel}
+                  {liveRefreshAt && trackingMode === "live" ? ` · Synced ${liveRefreshAt}` : ""}
+                </p>
+              </div>
+            </div>
+
+            {/* Live GPS vs Preview Scrubber Switch */}
+            <div className="flex items-center space-x-1.5">
+              <button
+                onClick={() => {
+                  setTrackingMode("live");
+                  setIsPlaying(false);
+                  if (effectiveTelemetry?.status === "RUNNING") {
+                    setProgress(effectiveTelemetry.progress_percent || 0);
+                  }
+                }}
+                className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center space-x-1 transition-colors ${
+                  trackingMode === "live"
+                    ? "bg-[#16835D] text-white"
+                    : "bg-[#F4F7FC] text-[#64748B] border border-[#E2E8F0]"
+                }`}
+              >
+                <Radio className="h-3 w-3" />
+                <span>LIVE GPS</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setTrackingMode("playback");
+                  setIsPlaying((p) => (trackingMode === "playback" ? !p : true));
+                }}
+                className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center space-x-1 transition-colors ${
+                  trackingMode === "playback"
+                    ? "bg-[#245CC5] text-white"
+                    : "bg-[#F4F7FC] text-[#64748B] border border-[#E2E8F0]"
+                }`}
+              >
+                {trackingMode === "playback" && isPlaying ? (
+                  <Pause className="h-3 w-3" />
+                ) : (
+                  <Play className="h-3 w-3" />
+                )}
+                <span>{trackingMode === "playback" && isPlaying ? "PAUSE" : "SIMULATE"}</span>
+              </button>
+
+              {trackingMode === "playback" && (
+                <button
+                  onClick={() => setPlaybackSpeed((s) => (s === 1 ? 10 : s === 10 ? 60 : 1))}
+                  className="px-1.5 py-1 rounded-lg bg-[#F4F7FC] border border-[#E2E8F0] text-[10px] font-mono font-bold text-[#14233B]"
+                >
+                  {playbackSpeed}x
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Interactive Timeline Progress Slider */}
+          <div className="flex items-center space-x-2.5 text-[10px] font-mono text-[#64748B]">
+            <span className="font-bold text-[#13856D]">{activePlan.origin.station_code}</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={0.5}
+              value={progress}
+              onChange={(e) => {
+                setTrackingMode("playback");
+                setIsPlaying(false);
+                setProgress(Number(e.target.value));
+              }}
+              className="flex-1 accent-[#245CC5] h-1.5 bg-[#E2E8F0] rounded-lg cursor-pointer"
+            />
+            <span className="font-bold text-[#245CC5]">{activePlan.destination.station_code}</span>
+            <span className="w-9 text-right font-bold text-[#14233B]">{Math.round(progress)}%</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

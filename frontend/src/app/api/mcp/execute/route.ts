@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { searchTrains, findSplitRoutes } from "@/lib/providers/railway";
+import { searchTrains, findSplitRoutes, searchStations, getTrainLiveTelemetry } from "@/lib/providers/railway";
+import { buildMultiModalPlans } from "@/lib/providers/planner";
 import { searchStays } from "@/lib/providers/hotels";
 import { getWeatherForecast } from "@/lib/providers/weather";
 import { convertCurrency } from "@/lib/providers/currency";
@@ -21,6 +22,12 @@ export async function POST(req: NextRequest) {
       result = await searchTrains(params.from_station || "NDLS", params.to_station || "MMCT", params.travel_date || "");
     } else if (tool === "find_split_routes") {
       result = await findSplitRoutes(params.from_station || "NDLS", params.to_station || "MMCT", params.travel_date || "");
+    } else if (tool === "resolve_stations") {
+      result = await searchStations(params.query || params.q || "Ajmer");
+    } else if (tool === "track_live_train") {
+      result = await getTrainLiveTelemetry(params.train_number || "12015", params.start_date);
+    } else if (tool === "plan_multimodal_journey") {
+      result = await buildMultiModalPlans(params.origin || "KSG", params.destination || "AII", params.travel_date);
     } else if (tool === "search_stays") {
       result = await searchStays(params.location || "Mumbai", params.check_in || "", params.check_out || "", params.guests || 1);
     } else if (tool === "get_weather_forecast") {

@@ -1,12 +1,20 @@
 /**
  * RailPilot AI - Groq AI Tool Calling & Travel Agent Orchestrator
- * Uses Groq LLM with native function tool calling to orchestrate travel actions.
+ * Uses Groq LLM with native function tool calling to orchestrate travel actions & 3D route planning.
  */
 
-import { searchTrains, findSplitRoutes, TrainService, SplitRoute } from "./railway";
+import {
+  searchTrains,
+  findSplitRoutes,
+  getTrainLiveTelemetry,
+  TrainService,
+  SplitRoute,
+  TrainLiveTelemetry,
+} from "./railway";
 import { searchStays, StayItem } from "./hotels";
 import { getWeatherForecast, WeatherData } from "./weather";
 import { convertCurrency, CurrencyConversion } from "./currency";
+import { buildMultiModalPlans, MultiModalPlanResult } from "./planner";
 
 export interface ToolEvent {
   step: number;
@@ -26,6 +34,8 @@ export interface ChatResponse {
   hotels?: StayItem[];
   weather?: WeatherData;
   currency?: CurrencyConversion;
+  journey_plans?: MultiModalPlanResult;
+  live_telemetry?: TrainLiveTelemetry | null;
   booking?: {
     booking_id: string;
     title: string;
@@ -37,6 +47,39 @@ export interface ChatResponse {
 }
 
 const TOOLS_SCHEMA = [
+  {
+    type: "function",
+    function: {
+      name: "plan_multimodal_journey",
+      description:
+        "Plan a complete origin-to-destination journey with interactive 3D map coordinates, multiple switchable travel options (Direct Rail, Split-Ticket Rail, Express Bus DEMO), live train status, weather, and nearby hotels. Use this whenever a user asks how to travel from A to B (even in Hindi/Hinglish like 'kis se ajm jana hai', 'Delhi se Jaipur jana hai').",
+      parameters: {
+        type: "object",
+        properties: {
+          origin: { type: "string", description: "Origin city or station code, e.g. Kishangarh, KSG, Delhi, NDLS" },
+          destination: { type: "string", description: "Destination city or station code, e.g. Ajmer, AII, Mumbai, MMCT" },
+          travel_date: { type: "string", description: "Optional travel date YYYY-MM-DD" },
+        },
+        required: ["origin", "destination"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "track_live_train",
+      description:
+        "Get real-time live running status, current GPS latitude/longitude, speed, delay, and stop-by-stop progress for a train number (e.g. 12952, 12015).",
+      parameters: {
+        type: "object",
+        properties: {
+          train_number: { type: "string", description: "5-digit Indian Railways train number" },
+          start_date: { type: "string", description: "Optional journey start date YYYY-MM-DD" },
+        },
+        required: ["train_number"],
+      },
+    },
+  },
   {
     type: "function",
     function: {
@@ -77,7 +120,7 @@ const TOOLS_SCHEMA = [
       parameters: {
         type: "object",
         properties: {
-          location: { type: "string", description: "City or region, e.g. Bengaluru, Mumbai, Jaipur" },
+          location: { type: "string", description: "City or region, e.g. Bengaluru, Mumbai, Jaipur, Ajmer" },
           check_in: { type: "string", description: "Check-in date YYYY-MM-DD" },
           check_out: { type: "string", description: "Check-out date YYYY-MM-DD" },
           guests: { type: "number", description: "Number of guests" },
@@ -147,20 +190,23 @@ export async function processUserChat(
   let hotelsResult: StayItem[] | undefined;
   let weatherResult: WeatherData | undefined;
   let currencyResult: CurrencyConversion | undefined;
+  let journeyPlansResult: MultiModalPlanResult | undefined;
+  let liveTelemetryResult: TrainLiveTelemetry | null | undefined;
   let bookingResult: any;
 
-  // Rule-based fast-intent detection fallback if Groq key is absent or unreachable
   const lower = userMessage.toLowerCase();
 
-  // If Groq key is present, execute via Groq Function Calling
   if (apiKey) {
     const messages: any[] = [
       {
         role: "system",
         content:
-          "You are RailPilot AI, an autonomous zero-screen travel orchestrator. " +
-          "When the user asks for trains, hotels, weather, currency, or bookings, ALWAYS call the corresponding function tool. " +
-          "Explain your recommendations concisely, referencing punctuality, ratings, weather conditions, or costs.",
+          "You are RailPilot AI, a Zero-Screen Autonomous Rail & 3D Map Travel Orchestrator. " +
+          "Understand both English and Hindi/Hinglish travel queries (e.g., 'kis se ajm jana hai' means Kishangarh to Ajmer; 'Delhi se Mumbai' means NDLS to MMCT). " +
+          "When the user asks to travel between two places or see travel options/routes on the map, ALWAYS call `plan_multimodal_journey` so the 3D map updates with all options. " +
+          "When asked where a specific train is right now, call `track_live_train`. " +
+          "For hotels, weather, currency, or simulated bookings, call the corresponding tool. " +
+          "Keep replies concise, clear, and helpful, highlighting durations, live status, and telling the user they can switch plans on the 3D map.",
       },
       ...history.slice(-4),
       { role: "user", content: userMessage },
@@ -183,7 +229,6 @@ export async function processUserChat(
         }),
       });
 
-      // If model not found (404), fallback to active Groq model
       if (res.status === 404) {
         res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
@@ -206,7 +251,6 @@ export async function processUserChat(
         const choice = payload?.choices?.[0];
         const assistantMsg = choice?.message;
 
-        // Check if Groq called tools
         if (assistantMsg?.tool_calls && assistantMsg.tool_calls.length > 0) {
           messages.push(assistantMsg);
 
@@ -222,9 +266,59 @@ export async function processUserChat(
             const startTime = Date.now();
             let toolOutput: any = {};
 
-            if (fnName === "search_trains") {
-              const r = await searchTrains(args.from_station || "Delhi", args.to_station || "Mumbai", args.travel_date || "");
+            if (fnName === "plan_multimodal_journey") {
+              const r = await buildMultiModalPlans(
+                args.origin || "NDLS",
+                args.destination || "AII",
+                args.travel_date
+              );
+              journeyPlansResult = r;
+              weatherResult = r.weather_destination;
+              hotelsResult = r.nearby_hotels;
+              toolOutput = {
+                origin: r.origin.display_name,
+                destination: r.destination.display_name,
+                plans: r.plans.map((p) => ({
+                  plan_id: p.plan_id,
+                  label: p.label,
+                  mode: p.mode,
+                  duration: p.total_duration_text,
+                  fare_inr: p.estimated_fare_inr,
+                  live_status: p.live_status_text,
+                  is_demo: p.is_demo,
+                })),
+              };
+              toolEvents.push({
+                step: toolEvents.length + 1,
+                tool: "plan_multimodal_journey",
+                provider: "RailCore + Open-Meteo + StayingAPI + OSRM",
+                duration_ms: Date.now() - startTime,
+                status: "SUCCESS",
+                input: args,
+                summary: `Built ${r.plans.length} switchable 3D plans from ${r.origin.station_code} to ${r.destination.station_code}`,
+              });
+            } else if (fnName === "track_live_train") {
+              const t = await getTrainLiveTelemetry(args.train_number || "12015", args.start_date);
+              liveTelemetryResult = t;
+              toolOutput = t || { error: "Telemetry unavailable" };
+              toolEvents.push({
+                step: toolEvents.length + 1,
+                tool: "track_live_train",
+                provider: "RailCore (Live Telemetry)",
+                duration_ms: Date.now() - startTime,
+                status: t ? "SUCCESS" : "FAILED",
+                input: args,
+                summary: t
+                  ? `Train ${t.train_number}: ${t.status_text} (${t.current_station_name}, ${t.speed_kmph} km/h)`
+                  : `Could not fetch telemetry for ${args.train_number}`,
+              });
+            } else if (fnName === "search_trains") {
+              const [r, planR] = await Promise.all([
+                searchTrains(args.from_station || "Delhi", args.to_station || "Mumbai", args.travel_date || ""),
+                buildMultiModalPlans(args.from_station || "Delhi", args.to_station || "Mumbai", args.travel_date),
+              ]);
               trainsResult = r.data;
+              journeyPlansResult = planR;
               toolOutput = r.data;
               toolEvents.push({
                 step: toolEvents.length + 1,
@@ -233,11 +327,18 @@ export async function processUserChat(
                 duration_ms: Date.now() - startTime,
                 status: "SUCCESS",
                 input: args,
-                summary: `Found ${r.data.length} trains from ${args.from_station} to ${args.to_station}`,
+                summary: `Found ${r.data.length} trains from ${args.from_station} to ${args.to_station} & plotted 3D map`,
               });
             } else if (fnName === "find_split_routes") {
-              const r = await findSplitRoutes(args.from_station || "Delhi", args.to_station || "Jaipur", args.travel_date || "");
+              const [r, planR] = await Promise.all([
+                findSplitRoutes(args.from_station || "Delhi", args.to_station || "Mumbai", args.travel_date || ""),
+                buildMultiModalPlans(args.from_station || "Delhi", args.to_station || "Mumbai", args.travel_date),
+              ]);
               splitRoutesResult = r.data;
+              // Focus on split rail plan
+              const splitPlan = planR.plans.find((p) => p.mode === "SPLIT_RAIL");
+              if (splitPlan) planR.active_plan_id = splitPlan.plan_id;
+              journeyPlansResult = planR;
               toolOutput = r.data;
               toolEvents.push({
                 step: toolEvents.length + 1,
@@ -315,7 +416,6 @@ export async function processUserChat(
             });
           }
 
-          // Second round-trip to Groq to synthesize final text explanation
           const secondRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
             method: "POST",
             headers: {
@@ -340,6 +440,8 @@ export async function processUserChat(
               hotels: hotelsResult,
               weather: weatherResult,
               currency: currencyResult,
+              journey_plans: journeyPlansResult,
+              live_telemetry: liveTelemetryResult,
               booking: bookingResult,
             };
           }
@@ -355,51 +457,51 @@ export async function processUserChat(
     }
   }
 
-  // Deterministic Intelligent Fallback
-  if (lower.includes("alternative") || lower.includes("split") || lower.includes("via")) {
-    const r = await findSplitRoutes("NDLS", "JP", "");
-    splitRoutesResult = r.data;
-    toolEvents.push({
-      step: 1,
-      tool: "find_split_routes",
-      provider: r.provider,
-      duration_ms: 65,
-      status: "SUCCESS",
-      input: { from_station: "NDLS", to_station: "JP" },
-      summary: `Found alternative connection via ${r.data[0]?.transfer_station_name}`,
-    });
-    return {
-      message:
-        "I analyzed the route and discovered a high-efficiency alternative connection via Jaipur Junction (JP). " +
-        "You depart on the Ajmer Shatabdi at 06:10, have a comfortable 85-minute layover, and arrive ahead of schedule.",
-      tool_events: toolEvents,
-      split_routes: splitRoutesResult,
-    };
-  }
+  // Deterministic Intelligent Fallback (supports Hinglish & English route queries)
+  const routeMatch = userMessage.match(/(?:from\s+)?([a-zA-Z]+)\s+(?:to|se)\s+([a-zA-Z]+)/i);
+  if (
+    routeMatch ||
+    lower.includes("train") ||
+    lower.includes("jana") ||
+    lower.includes("bus") ||
+    lower.includes("route") ||
+    lower.includes("map")
+  ) {
+    const originQ = routeMatch?.[1] || (lower.includes("kis") ? "Kishangarh" : "NDLS");
+    const destQ = routeMatch?.[2] || (lower.includes("ajm") ? "Ajmer" : "MMCT");
+    const startTime = Date.now();
+    const r = await buildMultiModalPlans(originQ, destQ);
+    if (lower.includes("bus")) {
+      const busPlan = r.plans.find((p) => p.mode === "BUS");
+      if (busPlan) r.active_plan_id = busPlan.plan_id;
+    } else if (lower.includes("split") || lower.includes("via")) {
+      const splitPlan = r.plans.find((p) => p.mode === "SPLIT_RAIL");
+      if (splitPlan) r.active_plan_id = splitPlan.plan_id;
+    }
 
-  if (lower.includes("train") || lower.includes("delhi") || lower.includes("mumbai")) {
-    const r = await searchTrains("NDLS", "MMCT", "");
-    trainsResult = r.data;
     toolEvents.push({
       step: 1,
-      tool: "search_trains",
-      provider: r.provider,
-      duration_ms: 120,
+      tool: "plan_multimodal_journey",
+      provider: "RailCore + Open-Meteo + StayingAPI + OSRM",
+      duration_ms: Date.now() - startTime,
       status: "SUCCESS",
-      input: { from_station: "NDLS", to_station: "MMCT" },
-      summary: `Retrieved ${r.data.length} train services between Delhi and Mumbai`,
+      input: { origin: originQ, destination: destQ },
+      summary: `Plotted ${r.plans.length} interactive 3D route plans (${r.origin.station_code} → ${r.destination.station_code})`,
     });
+
     return {
       message:
-        "Here are the top train options between Delhi and Mumbai. The Mumbai Central Tejas Rajdhani (12952) " +
-        "offers the fastest transit at 15h 40m with high punctuality.",
+        `Mapped ${r.plans.length} travel plans from **${r.origin.display_name}** to **${r.destination.display_name}** on the 3D Map. ` +
+        `Click any plan card to switch routes, inspect live train telemetry, or scrub the timeline preview.`,
       tool_events: toolEvents,
-      trains: trainsResult,
+      journey_plans: r,
+      weather: r.weather_destination,
+      hotels: r.nearby_hotels,
     };
   }
 
   if (lower.includes("hotel") || lower.includes("stay") || lower.includes("bengaluru") || lower.includes("bangalore")) {
-    const city = lower.includes("bengaluru") || lower.includes("bangalore") ? "Bengaluru" : "Mumbai";
+    const city = lower.includes("bengaluru") || lower.includes("bangalore") ? "Bengaluru" : "Ajmer";
     const r = await searchStays(city, "", "");
     hotelsResult = r.data;
     toolEvents.push({
@@ -412,16 +514,14 @@ export async function processUserChat(
       summary: `Found ${r.data.length} verified stays in ${city}`,
     });
     return {
-      message:
-        `Found verified accommodation in ${city} near transit corridors. ` +
-        "StayingAPI provides read-only rates; click the external booking link to finalize reservations.",
+      message: `Found verified accommodation in ${city} near transit corridors. StayingAPI provides read-only rates; click the external booking link to finalize reservations.`,
       tool_events: toolEvents,
       hotels: hotelsResult,
     };
   }
 
   if (lower.includes("weather") || lower.includes("forecast") || lower.includes("temperature")) {
-    const dest = lower.includes("jaipur") ? "Jaipur" : lower.includes("mumbai") ? "Mumbai" : "New Delhi";
+    const dest = lower.includes("ajmer") ? "Ajmer" : lower.includes("jaipur") ? "Jaipur" : "New Delhi";
     const r = await getWeatherForecast(dest);
     weatherResult = r.data;
     toolEvents.push({
@@ -434,13 +534,13 @@ export async function processUserChat(
       summary: `${r.data.destination}: ${r.data.current.temperature_c}°C, ${r.data.current.condition}`,
     });
     return {
-      message: `Current weather in ${r.data.destination} is ${r.data.current.temperature_c}°C with ${r.data.current.condition}. The 7-day outlook shows ideal travel conditions.`,
+      message: `Current weather in ${r.data.destination} is ${r.data.current.temperature_c}°C with ${r.data.current.condition}.`,
       tool_events: toolEvents,
       weather: weatherResult,
     };
   }
 
-  if (lower.includes("convert") || lower.includes("inr") || lower.includes("usd") || lower.includes("eur") || lower.includes("currency")) {
+  if (lower.includes("convert") || lower.includes("inr") || lower.includes("usd") || lower.includes("currency")) {
     const match = userMessage.match(/\d+/);
     const amount = match ? Number(match[0]) : 5000;
     const r = await convertCurrency(amount, "INR", "USD");
@@ -463,9 +563,7 @@ export async function processUserChat(
 
   return {
     message:
-      "I am RailPilot AI, your autonomous zero-screen travel assistant. " +
-      "You can ask me to search trains ('Find trains from Delhi to Mumbai'), compare hotels ('Find hotels in Bengaluru'), " +
-      "check forecasts ('Weather in Jaipur'), or convert currencies ('Convert 5000 INR to USD').",
+      "I am RailPilot AI, your Zero-Screen 3D Travel Orchestrator. Ask me something like 'Kishangarh se Ajmer jana hai', 'Delhi to Mumbai via Jaipur', or 'Check weather in Ajmer' to see live routes on the 3D map!",
     tool_events: [],
   };
 }
