@@ -281,7 +281,16 @@ export default function MapViewport3D({
       pitch: pitch3D ? 55 : 0,
       duration: 900,
     });
-  }, [focusStopCoords, mapLoaded, pitch3D]);
+    const match = activeStops.find(
+      (s) =>
+        Math.abs(s.longitude - focusStopCoords[0]) < 0.01 &&
+        Math.abs(s.latitude - focusStopCoords[1]) < 0.01
+    );
+    if (match) {
+      setSelectedStop(match);
+      setSelectedHotel(null);
+    }
+  }, [focusStopCoords, mapLoaded, pitch3D, activeStops]);
 
   const vehicleState = useMemo(() => {
     if (
@@ -541,23 +550,68 @@ export default function MapViewport3D({
       });
     }
 
+    // 2.5 Alternative Route Duration Badges on the Map (Google Maps Style)
+    plans.forEach((plan) => {
+      if (plan.plan_id === activePlan.plan_id) return;
+      const firstLegCoords = plan.legs[0]?.coordinates;
+      if (!firstLegCoords || firstLegCoords.length < 2) return;
+      const midIdx = Math.floor(firstLegCoords.length / 2);
+      const midCoord = firstLegCoords[midIdx];
+      if (!midCoord) return;
+
+      const altEl = document.createElement("div");
+      altEl.className = "cursor-pointer group transform hover:scale-110 transition-transform";
+      altEl.innerHTML = `
+        <div class="px-2.5 py-1 rounded-full bg-white text-[#14233B] border border-[#CBD5E1] shadow-lg text-[10px] font-bold flex items-center space-x-1.5 hover:border-[#1A73E8] hover:text-[#1A73E8] transition-colors">
+          <span>${plan.mode === "ROAD" ? "🚌" : "🚄"}</span>
+          <span>${plan.total_duration_text}</span>
+          <span class="text-[9px] px-1 py-0.2 rounded bg-[#F1F5F9] text-[#64748B] font-semibold">${plan.badge}</span>
+        </div>
+      `;
+      altEl.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onSelectPlan(plan.plan_id);
+      });
+      const marker = new Marker({ element: altEl, anchor: "center" })
+        .setLngLat(midCoord)
+        .addTo(map);
+      markersRef.current.push(marker);
+    });
+
     // 3. Station Milestone Markers
     activeStops.forEach((stop, idx) => {
       const isOrigin = idx === 0;
       const isDest = idx === activeStops.length - 1;
       const isHub = activePlan.hub?.station_code === stop.station_code;
+      const isMajorStop = stop.halt_minutes >= 2 || isHub || isOrigin || isDest;
 
       const el = document.createElement("div");
       el.className = "cursor-pointer group relative flex flex-col items-center";
 
       if (isOrigin || isDest || isHub) {
-        const bg = isOrigin ? "#13856D" : isHub ? "#D97706" : "#1A73E8";
+        const bg = isOrigin ? "#13856D" : isDest ? "#D14343" : "#D97706";
+        const icon = isOrigin ? "🟢" : isDest ? "🏁" : "🔄";
+        const timeLabel = isOrigin
+          ? `Dep ${activePlan.departure_time}`
+          : isDest
+          ? `Arr ${activePlan.arrival_time}`
+          : "Transfer Hub";
+
         el.innerHTML = `
           <div style="background:${bg};" class="px-2.5 py-1 rounded-full text-white text-[11px] font-bold shadow-lg border-2 border-white flex items-center space-x-1 whitespace-nowrap transform group-hover:scale-110 transition-transform">
-            <span>${stop.station_name} (${stop.station_code})</span>
-            ${isHub ? '<span style="font-size:9px;opacity:0.9;">· HUB</span>' : ""}
+            <span>${icon} ${stop.station_name} (${stop.station_code})</span>
+            <span class="opacity-90 font-mono text-[10px]">· ${timeLabel}</span>
           </div>
           <div style="background:${bg};" class="w-3 h-3 rounded-full border-2 border-white shadow -mt-1"></div>
+        `;
+      } else if (isMajorStop) {
+        el.innerHTML = `
+          <div class="px-2 py-0.5 rounded-full bg-white text-[#14233B] border border-[#CBD5E1] shadow-md text-[10px] font-bold flex items-center space-x-1 transform group-hover:scale-110 transition-transform">
+            <span class="w-1.5 h-1.5 rounded-full bg-[#1A73E8]"></span>
+            <span>${stop.station_code}</span>
+            <span class="text-[9px] text-[#64748B]">(${stop.halt_minutes}m)</span>
+          </div>
+          <div class="w-2.5 h-2.5 rounded-full bg-[#1A73E8] border border-white shadow -mt-1"></div>
         `;
       } else {
         const dotColor = stop.travelled ? "#16835D" : "#FFFFFF";
@@ -670,6 +724,31 @@ export default function MapViewport3D({
     });
   };
 
+  const handleFlyToOrigin = () => {
+    const map = mapRef.current;
+    if (!map || activeStops.length === 0) return;
+    setChaseCam(false);
+    map.flyTo({
+      center: [activeStops[0].longitude, activeStops[0].latitude],
+      zoom: 12.5,
+      pitch: pitch3D ? 50 : 0,
+      duration: 800,
+    });
+  };
+
+  const handleFlyToDestination = () => {
+    const map = mapRef.current;
+    if (!map || activeStops.length === 0) return;
+    setChaseCam(false);
+    const dest = activeStops[activeStops.length - 1];
+    map.flyTo({
+      center: [dest.longitude, dest.latitude],
+      zoom: 12.5,
+      pitch: pitch3D ? 50 : 0,
+      duration: 800,
+    });
+  };
+
   return (
     <div className="relative w-full h-full min-h-[480px] rounded-2xl overflow-hidden border border-[#E2E8F0] bg-[#E8EEF5] shadow-sm">
       <div ref={mapContainerRef} className="absolute inset-0 w-full h-full" />
@@ -750,6 +829,32 @@ export default function MapViewport3D({
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
         </div>
+
+        {/* Quick Corridor & Station Navigation Chips (Google Maps Style) */}
+        {activePlan && (
+          <div className="bg-white/95 backdrop-blur-md border border-[#E2E8F0] rounded-xl px-2 py-1 shadow-md flex items-center space-x-1.5 text-[10px]">
+            <button
+              onClick={handleResetView}
+              className="px-1.5 py-0.5 rounded text-[#64748B] hover:text-[#14233B] hover:bg-[#F4F7FC] font-bold transition-colors"
+            >
+              Fit Bounds
+            </button>
+            <span className="text-[#CBD5E1]">|</span>
+            <button
+              onClick={handleFlyToOrigin}
+              className="px-1.5 py-0.5 rounded text-[#13856D] hover:bg-[#13856D]/10 font-bold transition-colors"
+            >
+              🟢 {activePlan.origin.station_code}
+            </button>
+            <span className="text-[#CBD5E1]">|</span>
+            <button
+              onClick={handleFlyToDestination}
+              className="px-1.5 py-0.5 rounded text-[#D14343] hover:bg-[#D14343]/10 font-bold transition-colors"
+            >
+              🏁 {activePlan.destination.station_code}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Clicked Station / Hotel Inspector */}

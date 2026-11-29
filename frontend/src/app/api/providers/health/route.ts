@@ -1,99 +1,40 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { getQuotaState, pingProviderLive, ProviderQuotaInfo } from "@/lib/providers/quotaTracker";
 
-export async function GET() {
-  const providers = [
-    {
-      name: "railcore",
-      display_name: "RailCore",
-      category: "railway",
-      is_primary: true,
-      configured: Boolean(process.env.RAILCORE_API_KEY),
-      status: Boolean(process.env.RAILCORE_API_KEY) ? "CONNECTED" : "NOT_CONFIGURED",
-      priority: 1,
-      latency_ms: 120,
-      notes: "Primary Indian Railways Provider (ir.railcore.tech)",
-    },
-    {
-      name: "qrail",
-      display_name: "Qrail",
-      category: "railway",
-      is_primary: false,
-      configured: Boolean(process.env.QRAIL_API_KEY),
-      status: Boolean(process.env.QRAIL_API_KEY) ? "CONNECTED" : "NOT_CONFIGURED",
-      priority: 2,
-      latency_ms: 180,
-      notes: "Secondary Railway Provider (api.qrail.in)",
-    },
-    {
-      name: "stayingapi",
-      display_name: "StayingAPI",
-      category: "hotels",
-      is_primary: true,
-      configured: Boolean(process.env.STAYINGAPI_KEY),
-      status: Boolean(process.env.STAYINGAPI_KEY) ? "CONNECTED" : "NOT_CONFIGURED",
-      priority: 1,
-      latency_ms: 240,
-      notes: "Accommodation Multi-Platform Catalog (Read-Only)",
-    },
-    {
-      name: "open_meteo",
-      display_name: "Open-Meteo",
-      category: "weather",
-      is_primary: true,
-      configured: true,
-      status: "CONNECTED",
-      priority: 1,
-      latency_ms: 85,
-      notes: "Public Geocoding & Weather Forecast (CC BY 4.0)",
-    },
-    {
-      name: "frankfurter",
-      display_name: "Frankfurter v2",
-      category: "currency",
-      is_primary: true,
-      configured: true,
-      status: "CONNECTED",
-      priority: 1,
-      latency_ms: 70,
-      notes: "Public Reference Currency API (ECB)",
-    },
-    {
-      name: "groq",
-      display_name: "Groq AI",
-      category: "ai",
-      is_primary: true,
-      configured: Boolean(process.env.GROQ_API_KEY),
-      status: Boolean(process.env.GROQ_API_KEY) ? "CONNECTED" : "NOT_CONFIGURED",
-      priority: 1,
-      latency_ms: 310,
-      notes: "Ultra-fast LLM Function Tool Calling",
-    },
-    {
-      name: "flights_mock",
-      display_name: "Flight Search Adapter",
-      category: "flights",
-      is_primary: false,
-      configured: false,
-      status: "NOT_CONFIGURED",
-      priority: 99,
-      latency_ms: 0,
-      notes: "Future Provider Adapter (Mocked)",
-    },
-    {
-      name: "buses_mock",
-      display_name: "Bus Search Adapter",
-      category: "buses",
-      is_primary: false,
-      configured: false,
-      status: "NOT_CONFIGURED",
-      priority: 99,
-      latency_ms: 0,
-      notes: "Future Provider Adapter (Mocked)",
-    },
-  ];
+export async function GET(req: NextRequest) {
+  const shouldPing = req.nextUrl.searchParams.get("ping") === "true";
+  const targetProvider = req.nextUrl.searchParams.get("provider");
+
+  if (shouldPing) {
+    if (targetProvider) {
+      await pingProviderLive(targetProvider).catch(() => null);
+    } else {
+      // Ping real configured providers concurrently with timeout protection
+      const pingPromises = ["railcore", "qrail", "groq", "stayingapi", "open_meteo", "frankfurter"].map((p) =>
+        pingProviderLive(p).catch(() => null)
+      );
+      await Promise.allSettled(pingPromises);
+    }
+  }
+
+  const quotaMap = getQuotaState();
+  const providerList: ProviderQuotaInfo[] = Object.values(quotaMap);
+
+  const rateLimitedProviders = providerList.filter((p) => p.is_rate_limited || p.status === "RATE_LIMITED");
+  const hasRateLimited = rateLimitedProviders.length > 0;
+
+  let criticalAlert: string | null = null;
+  if (hasRateLimited) {
+    const names = rateLimitedProviders.map((p) => p.display_name).join(", ");
+    criticalAlert = `CRITICAL: Rate limit / daily quota reached for ${names}. Requests remaining: 0. Auto-failover and fallback caches are actively engaged.`;
+  }
 
   return NextResponse.json({
-    providers,
+    success: true,
+    has_rate_limited: hasRateLimited,
+    rate_limited_count: rateLimitedProviders.length,
+    critical_alert: criticalAlert,
+    providers: providerList,
     primary_railway: "railcore",
     secondary_railway: "qrail",
     timestamp: new Date().toISOString(),

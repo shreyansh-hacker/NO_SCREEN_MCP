@@ -3,6 +3,8 @@
  * Open-Meteo Geocoding & Forecast APIs (Public CC BY 4.0)
  */
 
+import { recordProviderCall } from "./quotaTracker";
+
 export interface WeatherData {
   destination: string;
   coordinates: { latitude: number; longitude: number };
@@ -77,8 +79,10 @@ export async function getWeatherForecast(
 
   // 2. Weather Forecast API
   try {
+    const startT = Date.now();
     const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&timezone=auto&forecast_days=7`;
     const res = await fetch(forecastUrl, { next: { revalidate: 3600 } });
+    recordProviderCall("open_meteo", res.status, res.headers, null, Date.now() - startT);
 
     if (res.ok) {
       const data = await res.json();

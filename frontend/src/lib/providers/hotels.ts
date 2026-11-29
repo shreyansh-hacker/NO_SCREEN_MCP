@@ -3,6 +3,8 @@
  * StayingAPI (api.stayingapi.com) - Read-only live accommodation search. Zero mock hotels.
  */
 
+import { recordProviderCall } from "./quotaTracker";
+
 export interface StayItem {
   listing_id: string;
   source_platform: string;
@@ -39,6 +41,7 @@ export async function searchStays(
   }
 
   try {
+    const startT = Date.now();
     const url = `https://api.stayingapi.com/v1/search?location=${encodeURIComponent(city)}&checkIn=${cIn}&checkOut=${cOut}&guests=${guests}`;
     const res = await fetch(url, {
       headers: {
@@ -47,6 +50,8 @@ export async function searchStays(
         "User-Agent": "RailPilotAI/1.0",
       },
     });
+    const latency = Date.now() - startT;
+    recordProviderCall("stayingapi", res.status, res.headers, null, latency);
 
     if (res.status === 202) {
       const payload = await res.json();

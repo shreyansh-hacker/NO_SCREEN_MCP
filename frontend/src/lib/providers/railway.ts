@@ -4,6 +4,8 @@
  * Zero mock train data.
  */
 
+import { recordProviderCall } from "./quotaTracker";
+
 export interface TrainService {
   train_number: string;
   train_name: string;
@@ -326,12 +328,15 @@ export async function searchStations(query: string): Promise<StationCandidate[]>
     try {
       const searchQ = ALIAS_MAP[upper] ? KNOWN_STATIONS[ALIAS_MAP[upper]]?.city || clean : clean;
       const url = `https://ir.railcore.tech/v1/stations/search?q=${encodeURIComponent(searchQ)}`;
+      const startT = Date.now();
       const res = await fetch(url, {
         headers: getRailCoreHeaders(),
         next: { revalidate: 3600 },
       });
+      const latency = Date.now() - startT;
       if (res.ok) {
         const payload = await res.json();
+        recordProviderCall("railcore", res.status, res.headers, null, latency);
         const results = payload?.data?.results || [];
         const remote: StationCandidate[] = results
           .filter((r: any) => typeof r.latitude === "number" && typeof r.longitude === "number")
@@ -395,12 +400,15 @@ async function fetchRailCoreTrains(
     toCode
   )}&date=${encodeURIComponent(dateStr)}`;
 
+  const startT = Date.now();
   let res = await fetch(url, {
     headers: getRailCoreHeaders(),
     next: { revalidate: 300 },
   });
 
   if (res.status === 429) {
+    const errText = await res.text().catch(() => "");
+    recordProviderCall("railcore", 429, res.headers, errText, Date.now() - startT);
     await new Promise((r) => setTimeout(r, 1200));
     res = await fetch(url, {
       headers: getRailCoreHeaders(),
@@ -408,11 +416,14 @@ async function fetchRailCoreTrains(
     });
   }
 
+  const latency = Date.now() - startT;
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
+    recordProviderCall("railcore", res.status, res.headers, errText, latency);
     console.warn(`RailCore routes/trains HTTP ${res.status} for ${fromCode}->${toCode} on ${dateStr}: ${errText.slice(0, 150)}`);
     return { trains: [], status: res.status, detail: errText.slice(0, 150) };
   }
+  recordProviderCall("railcore", res.status, res.headers, null, latency);
   const payload = await res.json();
   const rawTrains = payload?.data?.trains || [];
   const trains: TrainService[] = rawTrains.slice(0, 8).map((t: any) => {
@@ -479,9 +490,13 @@ export async function searchTrains(
   if (qrailKey) {
     try {
       const qUrl = `https://api.qrail.in/v1/trains/between-stations?fromStation=${fromCode}&toStation=${toCode}`;
+      const qStartT = Date.now();
       const qRes = await fetch(qUrl, {
         headers: { Authorization: `Bearer ${qrailKey}`, Accept: "application/json" },
       });
+      const qLatency = Date.now() - qStartT;
+      const qText = !qRes.ok ? await qRes.text().catch(() => "") : null;
+      recordProviderCall("qrail", qRes.status, qRes.headers, qText, qLatency);
       if (qRes.ok) {
         const qPayload = await qRes.json();
         const raw = qPayload?.data || qPayload?.trains || [];
@@ -537,7 +552,11 @@ export async function getTrainLiveTelemetry(
       startDate ? `?start_date=${encodeURIComponent(startDate)}` : ""
     }`;
 
+    const liveStartT = Date.now();
     const liveRes = await fetch(liveUrl, { headers: getRailCoreHeaders(), next: { revalidate: 60 } });
+    const liveLatency = Date.now() - liveStartT;
+    const liveText = !liveRes.ok ? await liveRes.text().catch(() => "") : null;
+    recordProviderCall("railcore", liveRes.status, liveRes.headers, liveText, liveLatency);
     let liveData: any = null;
     if (liveRes.ok) {
       const lp = await liveRes.json();

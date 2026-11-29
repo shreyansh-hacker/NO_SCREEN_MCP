@@ -15,6 +15,7 @@ import { searchStays, StayItem } from "./hotels";
 import { getWeatherForecast, WeatherData } from "./weather";
 import { convertCurrency, CurrencyConversion } from "./currency";
 import { buildMultiModalPlans, MultiModalPlanResult } from "./planner";
+import { recordProviderCall } from "./quotaTracker";
 
 export interface ToolEvent {
   step: number;
@@ -214,6 +215,7 @@ export async function processUserChat(
 
     try {
       const preferredModel = process.env.GROQ_MODEL || "qwen/qwen3.8-27b";
+      const groqStart = Date.now();
       let res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -245,6 +247,8 @@ export async function processUserChat(
           }),
         });
       }
+
+      recordProviderCall("groq", res.status, res.headers, null, Date.now() - groqStart);
 
       if (res.ok) {
         const payload = await res.json();

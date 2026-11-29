@@ -36,6 +36,9 @@ export default function AdminPortal() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [providers, setProviders] = useState<any[]>([]);
   const [primaryRailway, setPrimaryRailway] = useState("railcore");
+  const [criticalAlert, setCriticalAlert] = useState<string | null>(null);
+  const [rateLimitedCount, setRateLimitedCount] = useState(0);
+  const [pingingProvider, setPingingProvider] = useState<string | null>(null);
 
   // Live MCP Tester
   const [selectedTool, setSelectedTool] = useState("search_trains");
@@ -133,20 +136,39 @@ export default function AdminPortal() {
     { id: "usr_traveller_03", email: "traveller@example.com", full_name: "Autonomous Traveller", role: "traveller", status: "ACTIVE" },
   ]);
 
-  // Load real provider health from backend
-  const fetchProviderHealth = async () => {
+  // Load real provider health & live quota telemetry from backend
+  const fetchProviderHealth = async (forcePing: boolean = false) => {
     setIsRefreshing(true);
     try {
-      const res = await fetch("/api/providers/health");
+      const res = await fetch(`/api/providers/health${forcePing ? "?ping=true" : ""}`);
       if (res.ok) {
         const data = await res.json();
         setProviders(data.providers || []);
+        setCriticalAlert(data.critical_alert || null);
+        setRateLimitedCount(data.rate_limited_count || 0);
         if (data.primary_railway) setPrimaryRailway(data.primary_railway);
       }
     } catch {
       // Keep existing list if network hiccup
     } finally {
       setIsRefreshing(false);
+    }
+  };
+
+  const handlePingProvider = async (providerName: string) => {
+    setPingingProvider(providerName);
+    try {
+      const res = await fetch(`/api/providers/health?ping=true&provider=${encodeURIComponent(providerName)}`);
+      if (res.ok) {
+        const data = await res.json();
+        setProviders(data.providers || []);
+        setCriticalAlert(data.critical_alert || null);
+        setRateLimitedCount(data.rate_limited_count || 0);
+      }
+    } catch {
+      //
+    } finally {
+      setPingingProvider(null);
     }
   };
 
@@ -284,18 +306,54 @@ export default function AdminPortal() {
           </div>
           <div className="flex items-center space-x-3">
             <button
-              onClick={fetchProviderHealth}
+              onClick={() => fetchProviderHealth(true)}
               disabled={isRefreshing}
-              className="flex items-center space-x-1.5 px-2.5 py-1 text-xs rounded-lg bg-[#F4F7FC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#64748B] transition-colors"
+              className="flex items-center space-x-1.5 px-3 py-1.5 text-xs rounded-lg bg-[#245CC5] hover:bg-[#245CC5]/90 text-white font-semibold transition-colors shadow-2xs"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
-              <span>Refresh Status</span>
+              <span>Ping & Test APIs Live</span>
+            </button>
+            <button
+              onClick={() => fetchProviderHealth(false)}
+              disabled={isRefreshing}
+              className="flex items-center space-x-1.5 px-2.5 py-1.5 text-xs rounded-lg bg-[#F4F7FC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#64748B] transition-colors"
+            >
+              <span>Quick Refresh</span>
             </button>
           </div>
         </header>
 
         {/* Tab Views */}
         <div className="p-6 max-w-6xl w-full mx-auto space-y-6">
+          {/* Critical Rate Limit Warning Alert Banner */}
+          {criticalAlert && (
+            <div className="p-4 rounded-xl bg-[#D14343]/10 border-2 border-[#D14343]/40 text-[#D14343] flex items-start justify-between gap-3 shadow-xs">
+              <div className="flex items-start space-x-3">
+                <AlertCircle className="h-5 w-5 shrink-0 mt-0.5 text-[#D14343]" />
+                <div>
+                  <div className="font-extrabold text-sm flex items-center space-x-2">
+                    <span>API KEY QUOTA REACHED / RATE LIMITED</span>
+                    <span className="px-1.5 py-0.2 rounded bg-[#D14343] text-white text-[10px] font-mono">
+                      HTTP 429
+                    </span>
+                  </div>
+                  <div className="text-xs mt-1 text-[#14233B] font-medium leading-relaxed">
+                    {criticalAlert}
+                  </div>
+                  <div className="text-[11px] text-[#64748B] mt-1">
+                    When free-tier quota is exhausted, RailPilot AI automatically fails over to Qrail schedules or real OSRM corridor geometry without breaking the app.
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={() => fetchProviderHealth(true)}
+                disabled={isRefreshing}
+                className="px-3 py-1.5 bg-[#D14343] hover:bg-[#D14343]/90 text-white font-bold text-xs rounded-lg transition-colors shrink-0 shadow-2xs"
+              >
+                Re-Test Credentials
+              </button>
+            </div>
+          )}
           {/* TAB 1: DASHBOARD */}
           {activeTab === "dashboard" && (
             <div className="space-y-6">
@@ -342,42 +400,127 @@ export default function AdminPortal() {
                 </div>
               </div>
 
-              {/* Provider Health Grid */}
+              {/* Live Provider Health & Quota Meters */}
               <div className="p-5 rounded-xl border border-[#E2E8F0] bg-white shadow-xs space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-bold text-[#14233B] flex items-center space-x-2">
                     <Server className="h-4 w-4 text-[#245CC5]" />
-                    <span>Real-Time Provider Connectivity & Health</span>
+                    <span>Real-Time Provider Connectivity & API Quota Monitor</span>
                   </h2>
-                  <span className="text-xs text-[#64748B]">Authenticated Live Check</span>
+                  <span className="text-xs text-[#64748B]">Live Usage & Rate Limit Tracking</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                  {providers.map((p) => (
-                    <div key={p.name} className="p-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
-                      <div>
-                        <div className="text-xs font-bold text-[#14233B] flex items-center space-x-1.5">
-                          <span>{p.display_name}</span>
-                          {p.is_primary && (
-                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#245CC5]/10 text-[#245CC5] font-bold">
-                              Primary
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-[#64748B] mt-0.5 line-clamp-1">{p.notes}</div>
-                      </div>
-                      <span
-                        className={`text-xs font-mono font-bold px-2 py-0.5 rounded ${
-                          p.status === "CONNECTED"
-                            ? "bg-[#16835D]/10 text-[#16835D]"
-                            : p.status === "DEGRADED"
-                            ? "bg-[#B7791F]/10 text-[#B7791F]"
-                            : "bg-[#64748B]/10 text-[#64748B]"
+                  {providers.map((p) => {
+                    const isRateLimited = p.is_rate_limited || p.status === "RATE_LIMITED";
+                    const isLow = typeof p.requests_remaining === "number" && p.requests_remaining < 15;
+                    const isUnlimited = p.requests_remaining === "UNLIMITED";
+                    const isPinging = pingingProvider === p.name;
+
+                    return (
+                      <div
+                        key={p.name}
+                        className={`p-3.5 rounded-xl border transition-all ${
+                          isRateLimited
+                            ? "bg-[#D14343]/5 border-[#D14343]/40"
+                            : isLow
+                            ? "bg-[#B7791F]/5 border-[#B7791F]/40"
+                            : "bg-[#F8FAFC] border-[#E2E8F0]"
                         }`}
                       >
-                        {p.status}
-                      </span>
-                    </div>
-                  ))}
+                        <div className="flex items-start justify-between">
+                          <div>
+                            <div className="text-xs font-bold text-[#14233B] flex items-center space-x-1.5">
+                              <span>{p.display_name}</span>
+                              {p.is_primary && (
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#245CC5]/10 text-[#245CC5] font-bold">
+                                  Primary
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-[#64748B] mt-0.5 line-clamp-1">
+                              {p.rate_limit_policy || p.notes}
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded ${
+                              isRateLimited
+                                ? "bg-[#D14343] text-white"
+                                : p.status === "ONLINE" || p.status === "CONNECTED"
+                                ? "bg-[#16835D]/10 text-[#16835D]"
+                                : p.status === "SCOPE_RESTRICTED"
+                                ? "bg-[#B7791F]/15 text-[#B7791F]"
+                                : "bg-[#64748B]/10 text-[#64748B]"
+                            }`}
+                          >
+                            {p.status}
+                          </span>
+                        </div>
+
+                        {/* Quota Progress & Remaining Requests */}
+                        <div className="mt-2.5 pt-2 border-t border-[#E2E8F0]/80 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[10px] uppercase font-bold text-[#64748B]">Remaining Requests</span>
+                            <span
+                              className={`font-mono font-extrabold ${
+                                isRateLimited
+                                  ? "text-[#D14343]"
+                                  : isLow
+                                  ? "text-[#B7791F]"
+                                  : "text-[#16835D]"
+                              }`}
+                            >
+                              {isUnlimited
+                                ? "Unlimited"
+                                : `${p.requests_remaining ?? "—"} / ${p.requests_limit ?? "—"}`}
+                            </span>
+                          </div>
+
+                          {/* Progress Bar */}
+                          {!isUnlimited && typeof p.requests_remaining === "number" && typeof p.requests_limit === "number" && (
+                            <div className="w-full h-1.5 rounded-full bg-[#E2E8F0] overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-500 ${
+                                  isRateLimited
+                                    ? "bg-[#D14343] w-0"
+                                    : isLow
+                                    ? "bg-[#B7791F]"
+                                    : "bg-[#16835D]"
+                                }`}
+                                style={{ width: `${Math.min(100, Math.max(0, p.percentage_remaining ?? 0))}%` }}
+                              />
+                            </div>
+                          )}
+
+                          {/* Reset Time or Rate Limit Warning */}
+                          <div className="flex items-center justify-between text-[10px] text-[#64748B] pt-0.5">
+                            {isRateLimited ? (
+                              <span className="text-[#D14343] font-semibold flex items-center space-x-1">
+                                <span>⚠️ Resets at midnight UTC</span>
+                              </span>
+                            ) : p.reset_in_seconds ? (
+                              <span>
+                                Resets in: {Math.floor(p.reset_in_seconds / 3600)}h {Math.floor((p.reset_in_seconds % 3600) / 60)}m
+                              </span>
+                            ) : (
+                              <span>Latency: {p.latency_ms || 80} ms</span>
+                            )}
+
+                            <button
+                              onClick={() => handlePingProvider(p.name)}
+                              disabled={isPinging || isRefreshing}
+                              className="text-[10px] text-[#245CC5] hover:underline font-semibold flex items-center space-x-0.5"
+                            >
+                              {isPinging ? (
+                                <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                              ) : (
+                                <span>Ping</span>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -458,52 +601,124 @@ export default function AdminPortal() {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {providers.map((p) => (
-                  <div key={p.name} className="p-4 rounded-xl border border-[#E2E8F0] bg-white shadow-xs space-y-3">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <div className="flex items-center space-x-2">
-                          <span className="font-bold text-sm text-[#14233B]">{p.display_name}</span>
-                          <span className="text-[10px] px-1.5 py-0.2 rounded font-mono font-semibold bg-[#F4F7FC] text-[#64748B] border border-[#E2E8F0]">
-                            {p.category}
-                          </span>
-                          {p.is_primary && (
-                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#245CC5]/10 text-[#245CC5] font-bold">
-                              PRIMARY
+                {providers.map((p) => {
+                  const isRateLimited = p.is_rate_limited || p.status === "RATE_LIMITED";
+                  const isLow = typeof p.requests_remaining === "number" && p.requests_remaining < 15;
+                  const isUnlimited = p.requests_remaining === "UNLIMITED";
+                  const isPinging = pingingProvider === p.name;
+
+                  return (
+                    <div
+                      key={p.name}
+                      className={`p-4 rounded-xl border transition-all ${
+                        isRateLimited
+                          ? "bg-[#D14343]/5 border-[#D14343]/40"
+                          : isLow
+                          ? "bg-[#B7791F]/5 border-[#B7791F]/40"
+                          : "bg-white border-[#E2E8F0]"
+                      } shadow-xs space-y-3`}
+                    >
+                      <div className="flex items-start justify-between">
+                        <div>
+                          <div className="flex items-center space-x-2">
+                            <span className="font-bold text-sm text-[#14233B]">{p.display_name}</span>
+                            <span className="text-[10px] px-1.5 py-0.2 rounded font-mono font-semibold bg-[#F4F7FC] text-[#64748B] border border-[#E2E8F0]">
+                              {p.category}
                             </span>
-                          )}
+                            {p.is_primary && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#245CC5]/10 text-[#245CC5] font-bold">
+                                PRIMARY
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[#64748B] mt-1">{p.rate_limit_policy || p.notes}</p>
                         </div>
-                        <p className="text-xs text-[#64748B] mt-1">{p.notes}</p>
+
+                        <div className="flex items-center space-x-2">
+                          <button
+                            onClick={() => handlePingProvider(p.name)}
+                            disabled={isPinging || isRefreshing}
+                            className="text-xs px-2.5 py-1 rounded-lg bg-[#F4F7FC] hover:bg-[#E2E8F0] border border-[#E2E8F0] font-semibold text-[#245CC5] transition-colors flex items-center space-x-1"
+                          >
+                            <RefreshCw className={`h-3 w-3 ${isPinging ? "animate-spin" : ""}`} />
+                            <span>Ping</span>
+                          </button>
+                          <button
+                            onClick={() => handleToggleProvider(p.name)}
+                            className={`text-xs px-2.5 py-1 rounded-full font-semibold transition-colors ${
+                              p.enabled !== false
+                                ? "bg-[#16835D]/10 text-[#16835D] border border-[#16835D]/20"
+                                : "bg-[#F4F7FC] text-[#64748B] border border-[#E2E8F0]"
+                            }`}
+                          >
+                            {p.enabled !== false ? "Enabled" : "Disabled"}
+                          </button>
+                        </div>
                       </div>
 
-                      <button
-                        onClick={() => handleToggleProvider(p.name)}
-                        className={`text-xs px-2.5 py-1 rounded-full font-semibold transition-colors ${
-                          p.enabled !== false
-                            ? "bg-[#16835D]/10 text-[#16835D] border border-[#16835D]/20"
-                            : "bg-[#F4F7FC] text-[#64748B] border border-[#E2E8F0]"
-                        }`}
-                      >
-                        {p.enabled !== false ? "Enabled" : "Disabled"}
-                      </button>
-                    </div>
+                      {/* Quota & Rate Limit Information */}
+                      <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-bold uppercase text-[#64748B]">Remaining Quota / Capacity</span>
+                          <span
+                            className={`font-mono font-extrabold ${
+                              isRateLimited ? "text-[#D14343]" : isLow ? "text-[#B7791F]" : "text-[#16835D]"
+                            }`}
+                          >
+                            {isUnlimited ? "Unlimited (Public)" : `${p.requests_remaining ?? "—"} / ${p.requests_limit ?? "—"} requests`}
+                          </span>
+                        </div>
 
-                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#E2E8F0] text-xs">
-                      <div>
-                        <span className="text-[#64748B] block text-[10px] font-semibold">STATUS</span>
-                        <span className="text-[#16835D] font-bold">{p.status}</span>
+                        {!isUnlimited && typeof p.requests_remaining === "number" && typeof p.requests_limit === "number" && (
+                          <div className="w-full h-1.5 rounded-full bg-[#E2E8F0] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                isRateLimited ? "bg-[#D14343] w-0" : isLow ? "bg-[#B7791F]" : "bg-[#16835D]"
+                              }`}
+                              style={{ width: `${Math.min(100, Math.max(0, p.percentage_remaining ?? 0))}%` }}
+                            />
+                          </div>
+                        )}
+
+                        {isRateLimited && (
+                          <div className="text-[11px] font-semibold text-[#D14343] flex items-center space-x-1">
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                            <span>Rate limit active: Daily quota reached (HTTP 429). Resets at 00:00 UTC.</span>
+                          </div>
+                        )}
+
+                        {p.last_error_message && !isRateLimited && (
+                          <div className="text-[11px] text-[#B7791F] font-medium truncate">
+                            Notice: {p.last_error_message}
+                          </div>
+                        )}
                       </div>
-                      <div>
-                        <span className="text-[#64748B] block text-[10px] font-semibold">PRIORITY</span>
-                        <span className="text-[#14233B] font-mono font-bold">Priority #{p.priority}</span>
-                      </div>
-                      <div>
-                        <span className="text-[#64748B] block text-[10px] font-semibold">AVG LATENCY</span>
-                        <span className="text-[#14233B] font-mono">{p.latency_ms} ms</span>
+
+                      <div className="grid grid-cols-3 gap-2 pt-1 border-t border-[#E2E8F0] text-xs">
+                        <div>
+                          <span className="text-[#64748B] block text-[10px] font-semibold">STATUS</span>
+                          <span
+                            className={`font-bold font-mono text-[11px] ${
+                              isRateLimited ? "text-[#D14343]" : "text-[#16835D]"
+                            }`}
+                          >
+                            {p.status}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#64748B] block text-[10px] font-semibold">LAST CHECKED</span>
+                          <span className="text-[#14233B] font-mono text-[10px]">
+                            {p.last_checked_at ? new Date(p.last_checked_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "Active"}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#64748B] block text-[10px] font-semibold">LATENCY</span>
+                          <span className="text-[#14233B] font-mono text-[11px]">{p.latency_ms} ms</span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

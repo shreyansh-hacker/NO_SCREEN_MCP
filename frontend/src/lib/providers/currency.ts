@@ -3,6 +3,8 @@
  * Frankfurter v2 API (frankfurter.dev) - ECB Reference Rates
  */
 
+import { recordProviderCall } from "./quotaTracker";
+
 export interface CurrencyConversion {
   original_amount: string;
   converted_amount: string;
@@ -41,8 +43,10 @@ export async function convertCurrency(
   }
 
   try {
+    const startT = Date.now();
     const url = `https://api.frankfurter.dev/v2/latest?base=${from}&symbols=${to}`;
     const res = await fetch(url, { next: { revalidate: 3600 * 6 } });
+    recordProviderCall("frankfurter", res.status, res.headers, null, Date.now() - startT);
     if (res.ok) {
       const payload = await res.json();
       const rateVal = payload?.rates?.[to];
