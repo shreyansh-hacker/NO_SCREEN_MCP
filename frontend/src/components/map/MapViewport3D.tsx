@@ -585,7 +585,7 @@ export default function MapViewport3D({
       const isOrigin = idx === 0;
       const isDest = idx === activeStops.length - 1;
       const isHub = activePlan.hub?.station_code === stop.station_code;
-      const isMajorStop = stop.halt_minutes >= 2 || isHub || isOrigin || isDest;
+      const isMajorJunction = isHub || stop.halt_minutes >= 10;
 
       const el = document.createElement("div");
       el.className = "cursor-pointer group relative flex flex-col items-center";
@@ -606,7 +606,7 @@ export default function MapViewport3D({
           </div>
           <div style="background:${bg};" class="w-3 h-3 rounded-full border-2 border-white shadow -mt-1"></div>
         `;
-      } else if (isMajorStop) {
+      } else if (isMajorJunction) {
         el.innerHTML = `
           <div class="px-2 py-0.5 rounded-full bg-white text-[#14233B] border border-[#CBD5E1] shadow-md text-[10px] font-bold flex items-center space-x-1 transform group-hover:scale-110 transition-transform">
             <span class="w-1.5 h-1.5 rounded-full bg-[#1A73E8]"></span>
@@ -619,9 +619,9 @@ export default function MapViewport3D({
         const dotColor = stop.travelled ? "#16835D" : "#FFFFFF";
         const borderColor = stop.travelled ? "#FFFFFF" : "#1A73E8";
         el.innerHTML = `
-          <div style="background:${dotColor};border-color:${borderColor};" class="w-3.5 h-3.5 rounded-full border-2 shadow-md group-hover:scale-125 transition-transform"></div>
-          <span class="hidden group-hover:block mt-0.5 px-2 py-0.5 rounded bg-white text-[#14233B] text-[10px] font-semibold shadow-md border border-[#E2E8F0] whitespace-nowrap">
-            ${stop.station_name} (${stop.station_code})
+          <div style="background:${dotColor};border-color:${borderColor};" class="w-2.5 h-2.5 rounded-full border-2 shadow-sm group-hover:scale-125 transition-transform"></div>
+          <span class="hidden group-hover:block absolute bottom-4 px-2 py-0.5 rounded bg-white text-[#14233B] text-[10px] font-semibold shadow-md border border-[#E2E8F0] whitespace-nowrap z-30 pointer-events-none">
+            ${stop.station_name} (${stop.station_code})${stop.halt_minutes > 0 ? ` · ${stop.halt_minutes}m` : ""}
           </span>
         `;
       }
@@ -666,7 +666,7 @@ export default function MapViewport3D({
       const bounds = new LngLatBounds();
       fullRouteCoords.forEach((c) => bounds.extend(c));
       map.fitBounds(bounds, {
-        padding: { top: 85, bottom: 135, left: 70, right: 70 },
+        padding: { top: 90, bottom: 140, left: 100, right: 100 },
         pitch: pitch3D ? 48 : 0,
         duration: 850,
         maxZoom: 12,
@@ -718,7 +718,7 @@ export default function MapViewport3D({
     const bounds = new LngLatBounds();
     fullRouteCoords.forEach((c) => bounds.extend(c));
     map.fitBounds(bounds, {
-      padding: { top: 85, bottom: 135, left: 70, right: 70 },
+      padding: { top: 90, bottom: 140, left: 100, right: 100 },
       pitch: pitch3D ? 48 : 0,
       bearing: 0,
       duration: 800,
