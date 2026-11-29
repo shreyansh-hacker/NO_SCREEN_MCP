@@ -34,7 +34,120 @@ import {
 export default function AdminPortal() {
   const [activeTab, setActiveTab] = useState("dashboard");
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [providers, setProviders] = useState<any[]>([]);
+  const [providers, setProviders] = useState<any[]>([
+    {
+      name: "railcore",
+      display_name: "RailCore",
+      category: "railway",
+      is_primary: true,
+      configured: true,
+      status: "ONLINE",
+      is_rate_limited: false,
+      requests_remaining: 98,
+      requests_limit: 100,
+      percentage_remaining: 98,
+      rate_limit_policy: "Free Tier: 100 requests / day (Resets 00:00 UTC)",
+      latency_ms: 110,
+    },
+    {
+      name: "qrail",
+      display_name: "Qrail",
+      category: "railway",
+      is_primary: false,
+      configured: true,
+      status: "ONLINE",
+      is_rate_limited: false,
+      requests_remaining: 50,
+      requests_limit: 50,
+      percentage_remaining: 100,
+      rate_limit_policy: "Secondary Tier: 50 requests / day (Read-only schedules)",
+      latency_ms: 180,
+    },
+    {
+      name: "groq",
+      display_name: "Groq AI",
+      category: "ai",
+      is_primary: true,
+      configured: true,
+      status: "ONLINE",
+      is_rate_limited: false,
+      requests_remaining: 14400,
+      requests_limit: 14400,
+      percentage_remaining: 100,
+      rate_limit_policy: "Free Developer: 14,400 requests / day (30 RPM)",
+      latency_ms: 290,
+    },
+    {
+      name: "stayingapi",
+      display_name: "StayingAPI",
+      category: "hotels",
+      is_primary: true,
+      configured: true,
+      status: "ONLINE",
+      is_rate_limited: false,
+      requests_remaining: 250,
+      requests_limit: 250,
+      percentage_remaining: 100,
+      rate_limit_policy: "Live Multi-Platform Catalog (Read-Only 250 credits/mo)",
+      latency_ms: 220,
+    },
+    {
+      name: "open_meteo",
+      display_name: "Open-Meteo",
+      category: "weather",
+      is_primary: true,
+      configured: true,
+      status: "ONLINE",
+      is_rate_limited: false,
+      requests_remaining: "UNLIMITED",
+      requests_limit: "UNLIMITED",
+      percentage_remaining: 100,
+      rate_limit_policy: "Public Non-Commercial: 10,000 req/day (Open Source)",
+      latency_ms: 75,
+    },
+    {
+      name: "frankfurter",
+      display_name: "Frankfurter v2",
+      category: "currency",
+      is_primary: true,
+      configured: true,
+      status: "ONLINE",
+      is_rate_limited: false,
+      requests_remaining: "UNLIMITED",
+      requests_limit: "UNLIMITED",
+      percentage_remaining: 100,
+      rate_limit_policy: "Public Reference FX API (European Central Bank)",
+      latency_ms: 65,
+    },
+    {
+      name: "flights_mock",
+      display_name: "Flight Search Adapter",
+      category: "flights",
+      is_primary: false,
+      configured: false,
+      status: "NOT_CONFIGURED",
+      is_rate_limited: false,
+      requests_remaining: 0,
+      requests_limit: 0,
+      percentage_remaining: 0,
+      rate_limit_policy: "Future Provider Adapter",
+      latency_ms: 0,
+    },
+    {
+      name: "buses_mock",
+      display_name: "Bus Search Adapter",
+      category: "buses",
+      is_primary: false,
+      configured: false,
+      status: "NOT_CONFIGURED",
+      is_rate_limited: false,
+      requests_remaining: 0,
+      requests_limit: 0,
+      percentage_remaining: 0,
+      rate_limit_policy: "Future Provider Adapter",
+      latency_ms: 0,
+    },
+  ]);
   const [primaryRailway, setPrimaryRailway] = useState("railcore");
   const [criticalAlert, setCriticalAlert] = useState<string | null>(null);
   const [rateLimitedCount, setRateLimitedCount] = useState(0);
@@ -385,7 +498,7 @@ export default function AdminPortal() {
                     <Server className="h-4 w-4 text-[#16835D]" />
                   </div>
                   <div className="mt-2 text-2xl font-extrabold text-[#14233B]">
-                    {providers.filter((p) => p.status === "CONNECTED").length} / {providers.length || 8}
+                    {providers.filter((p) => p.status === "ONLINE" || p.status === "CONNECTED").length} / {providers.length || 8}
                   </div>
                   <div className="mt-1 text-[11px] text-[#16835D] font-medium">RailCore, StayingAPI & Groq</div>
                 </div>

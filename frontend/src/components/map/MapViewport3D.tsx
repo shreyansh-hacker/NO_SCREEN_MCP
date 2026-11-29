@@ -551,16 +551,18 @@ export default function MapViewport3D({
     }
 
     // 2.5 Alternative Route Duration Badges on the Map (Google Maps Style)
-    plans.forEach((plan) => {
+    plans.forEach((plan, planIdx) => {
       if (plan.plan_id === activePlan.plan_id) return;
       const firstLegCoords = plan.legs[0]?.coordinates;
       if (!firstLegCoords || firstLegCoords.length < 2) return;
-      const midIdx = Math.floor(firstLegCoords.length / 2);
-      const midCoord = firstLegCoords[midIdx];
+      // Stagger badge offsets (30%, 45%, 60%) so multiple alternate badges don't overlap
+      const ratio = 0.3 + (planIdx % 3) * 0.15;
+      const targetIdx = Math.min(firstLegCoords.length - 1, Math.floor(firstLegCoords.length * ratio));
+      const midCoord = firstLegCoords[targetIdx];
       if (!midCoord) return;
 
       const altEl = document.createElement("div");
-      altEl.className = "cursor-pointer group transform hover:scale-110 transition-transform";
+      altEl.className = "cursor-pointer group transform hover:scale-110 transition-transform z-10";
       altEl.innerHTML = `
         <div class="px-2.5 py-1 rounded-full bg-white text-[#14233B] border border-[#CBD5E1] shadow-lg text-[10px] font-bold flex items-center space-x-1.5 hover:border-[#1A73E8] hover:text-[#1A73E8] transition-colors">
           <span>${plan.mode === "ROAD" ? "🚌" : "🚄"}</span>
@@ -851,7 +853,7 @@ export default function MapViewport3D({
               onClick={handleFlyToDestination}
               className="px-1.5 py-0.5 rounded text-[#D14343] hover:bg-[#D14343]/10 font-bold transition-colors"
             >
-              🏁 {activePlan.destination.station_code}
+              🏁 {activeStops[activeStops.length - 1]?.station_code || activePlan.destination.station_code}
             </button>
           </div>
         )}
