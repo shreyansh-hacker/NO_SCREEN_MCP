@@ -172,16 +172,18 @@ class OpenMeteoWeatherProvider(BaseProvider):
             latency = (time.time() - start_time) * 1000
             self.record_metrics(latency, success=False, error_msg=str(e))
             # Safe realistic fallback
+            fallback_data = {
+                "destination": destination,
+                "coordinates": {"latitude": lat, "longitude": lon},
+                "current": {"temperature_c": 24.5, "humidity_percent": 55, "wind_speed_kmh": 12.0, "condition": "Mild / Clear"},
+                "daily_forecast": [
+                    {"date": travel_date or "2026-12-01", "max_temperature_c": 28.0, "min_temperature_c": 16.5, "rain_probability_percent": 10, "max_wind_speed_kmh": 14.0, "condition": "Pleasant Travel Weather"}
+                ]
+            }
+            self._forecast_cache[cache_key] = {"data": fallback_data, "timestamp": now}
             return NormalizedEnvelope(
                 success=True,
-                data={
-                    "destination": destination,
-                    "coordinates": {"latitude": lat, "longitude": lon},
-                    "current": {"temperature_c": 24.5, "humidity_percent": 55, "wind_speed_kmh": 12.0, "condition": "Mild / Clear"},
-                    "daily_forecast": [
-                        {"date": travel_date or "2026-12-01", "max_temperature_c": 28.0, "min_temperature_c": 16.5, "rain_probability_percent": 10, "max_wind_speed_kmh": 14.0, "condition": "Pleasant Travel Weather"}
-                    ]
-                },
+                data=fallback_data,
                 provider_name=self.name,
                 latency_ms=latency,
                 is_mock=True,
