@@ -2,6 +2,7 @@
 RailPilot AI - FastAPI Application
 Exposes REST endpoints for the Admin Control Center, CMS, Bookings, Ledger, and mounts the Streamable HTTP MCP server.
 """
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import uuid
@@ -17,23 +18,31 @@ from ..booking.ledger import global_ledger
 from ..itinerary.engine import itinerary_engine
 from ..mcp_server.server import mcp_server
 
+mcp_http_app = mcp_server.streamable_http_app(streamable_http_path="/mcp")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    async with mcp_server.session_manager.run():
+        yield
+
+
 app = FastAPI(
     title="RailPilot AI API",
     description="Backend engine and Admin API for RailPilot AI Zero-Screen Travel Orchestrator.",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
-# Enable CORS for Next.js Admin portal
+# Enable CORS for Next.js Admin portal and MCP Inspector
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Mcp-Session-Id", "Mcp-Protocol-Version"],
 )
-
-# Mount MCP Streamable HTTP ASGI Application at /mcp
-app.mount("/mcp", mcp_server.streamable_http_app())
 
 # In-memory stores for Admin demo/offline functionality
 AUDIT_LOGS: List[Dict[str, Any]] = [
@@ -131,9 +140,9 @@ USERS: List[Dict[str, Any]] = [
 ]
 
 
-# ==============================================================================
+
 # GENERAL & DASHBOARD ENDPOINTS
-# ==============================================================================
+
 
 @app.get("/api/health")
 async def health_check():
@@ -427,3 +436,7 @@ async def execute_mcp_tool(tool_name: str = Body(..., embed=True), params: Dict[
 @app.get("/api/admin/audit-logs")
 async def list_audit_logs():
     return {"audit_logs": list(reversed(AUDIT_LOGS))}
+
+
+# Mount MCP Streamable HTTP ASGI app after REST routes so /mcp resolves directly without 307 redirects
+app.mount("/", mcp_http_app)
