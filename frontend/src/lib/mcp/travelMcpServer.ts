@@ -11,6 +11,7 @@ import { searchStays } from "@/lib/providers/hotels";
 import { getWeatherForecast } from "@/lib/providers/weather";
 import { convertCurrency } from "@/lib/providers/currency";
 import { getQuotaState } from "@/lib/providers/quotaTracker";
+import { isSoloConnectEnabled, registerSoloConnectTools } from "@/lib/soloconnect";
 
 interface DemoBooking {
   booking_id: string;
@@ -724,6 +725,10 @@ export function createTravelMcpServer(): McpServer {
       });
     }
   );
+
+  if (isSoloConnectEnabled()) {
+    registerSoloConnectTools(server);
+  }
 
   return server;
 }
