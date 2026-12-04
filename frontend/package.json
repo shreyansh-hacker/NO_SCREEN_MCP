@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@supabase/supabase-js": "^2.120.0",
     "@turf/turf": "^7.4.0",
     "lucide-react": "^1.82.0",
     "maplibre-gl": "^6.19.0",
